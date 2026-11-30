@@ -1,0 +1,388 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  MoreHorizontal,
+  Pencil,
+  SeparatorHorizontal,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { WORKSPACE_COLORS } from '../../shared/colors';
+import { sendMessage } from '../../shared/runtime';
+import { buildWorkspaceRootRows } from '../../shared/tree';
+import type { TabNode, Workspace } from '../../shared/types';
+import { TabTree } from './TabTree';
+import { TodoList } from './TodoList';
+
+interface WorkspaceCardProps {
+  workspace: Workspace;
+  tabs: TabNode[];
+  totalTabCount?: number;
+  locatedTabId: number | null;
+  locatedWorkspaceId: string | null;
+  draggedTabId: number | null;
+  draggedDivider: { workspaceId: string; dividerId: string } | null;
+  forceExpanded?: boolean;
+  hideDividers?: boolean;
+  forceActiveTab?: 'tree' | 'todos';
+  onDragStartTab: (tabId: number) => void;
+  onDragEndTab: () => void;
+  onDragStartDivider: (workspaceId: string, dividerId: string) => void;
+  onDragEndDivider: () => void;
+  onShowToast: (text: string) => void;
+}
+
+export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
+  workspace,
+  tabs,
+  totalTabCount,
+  locatedTabId,
+  locatedWorkspaceId,
+  draggedTabId,
+  draggedDivider,
+  forceExpanded = false,
+  hideDividers = false,
+  forceActiveTab,
+  onDragStartTab,
+  onDragEndTab,
+  onDragStartDivider,
+  onDragEndDivider,
+  onShowToast,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDissolve, setConfirmDissolve] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState(workspace.name);
+  const [dragOverCard, setDragOverCard] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setNameDraft(workspace.name);
+  }, [workspace.name]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [menuOpen]);
+
+  const rows = buildWorkspaceRootRows(
+    tabs,
+    hideDividers ? [] : workspace.dividers,
+    hideDividers ? [] : workspace.rootOrder
+  );
+  const pendingTodos = workspace.todos.filter((t) => !t.completed).length;
+
+  const handleQuickOrganize = async () => {
+    const res = await sendMessage<{
+      ok: boolean;
+      groupCount?: number;
+      changed?: boolean;
+      reason?: string;
+    }>({
+      type: 'QUICK_ORGANIZE_WORKSPACE',
+      workspaceId: workspace.id,
+    });
+    if (!res?.ok) return;
+    if (!res.changed) {
+      onShowToast('未发现可合并的同域名链接');
+    } else if (res.groupCount === 1) {
+      onShowToast('已整理：当前链接均为同一域名');
+    } else {
+      onShowToast(`已按域名整理为 ${res.groupCount} 组`);
+    }
+  };
+  const isCollapsed = forceExpanded ? false : workspace.collapsed;
+  const currentActiveTab = forceActiveTab ?? workspace.activeTab;
+  const countLabel =
+    totalTabCount !== undefined && totalTabCount !== tabs.length
+      ? `${tabs.length}/${totalTabCount}`
+      : String(tabs.length);
+
+  const commitRename = async () => {
+    setRenaming(false);
+    const trimmed = nameDraft.trim();
+    if (trimmed && trimmed !== workspace.name) {
+      await sendMessage({
+        type: 'UPDATE_WORKSPACE',
+        workspaceId: workspace.id,
+        patch: { name: trimmed },
+      });
+    } else {
+      setNameDraft(workspace.name);
+    }
+  };
+
+  return (
+    <section
+      id={`ws-card-${workspace.id}`}
+      className={[
+        'ws-card',
+        dragOverCard ? 'drag-over-card' : '',
+        locatedWorkspaceId === workspace.id ? 'locate-pulse' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      data-ws-color={workspace.color}
+      onDragOver={(e) => {
+        if (draggedTabId !== null) {
+          e.preventDefault();
+          setDragOverCard(true);
+        }
+      }}
+      onDragLeave={() => setDragOverCard(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOverCard(false);
+        const raw = e.dataTransfer.getData('text/plain');
+        const sourceId = Number(raw) || draggedTabId;
+        if (sourceId) {
+          sendMessage({
+            type: 'MOVE_TAB',
+            tabId: sourceId,
+            targetWorkspaceId: workspace.id,
+            targetParentTabId: null,
+          });
+        }
+      }}
+    >
+      <div className="ws-header">
+        <div className="ws-header-left">
+          <button
+            className="ws-collapse-btn"
+            onClick={() =>
+              sendMessage({
+                type: 'UPDATE_WORKSPACE',
+                workspaceId: workspace.id,
+                patch: { collapsed: !workspace.collapsed },
+              })
+            }
+          >
+            {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+          </button>
+          <span className="ws-color-dot" />
+          {renaming ? (
+            <input
+              className="ws-title-input"
+              autoFocus
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename();
+                if (e.key === 'Escape') {
+                  setRenaming(false);
+                  setNameDraft(workspace.name);
+                }
+              }}
+            />
+          ) : (
+            <span
+              className="ws-title"
+              title="双击重命名"
+              onDoubleClick={() => setRenaming(true)}
+            >
+              {workspace.name}
+            </span>
+          )}
+          <span className="ws-count">{countLabel}</span>
+        </div>
+
+        <div className="ws-header-right" ref={menuRef}>
+          <button
+            className="icon-btn icon-btn-sm"
+            title="按域名快速整理（同域名归组并以分隔线分隔）"
+            onClick={handleQuickOrganize}
+          >
+            <Sparkles size={13} />
+          </button>
+          <button
+            className="icon-btn icon-btn-sm"
+            title="更多操作"
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <MoreHorizontal size={14} />
+          </button>
+
+          {menuOpen && (
+            <div className="popover-menu">
+              <div className="color-dots-row">
+                {WORKSPACE_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    className={`color-dot-pick ${workspace.color === c.id ? 'selected' : ''}`}
+                    style={{ background: c.hex }}
+                    title={c.label}
+                    onClick={() => {
+                      sendMessage({
+                        type: 'UPDATE_WORKSPACE',
+                        workspaceId: workspace.id,
+                        patch: { color: c.id },
+                      });
+                      setMenuOpen(false);
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="popover-divider" />
+              <button
+                className="popover-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setRenaming(true);
+                }}
+              >
+                <Pencil size={13} />
+                重命名
+              </button>
+              <button
+                className="popover-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  sendMessage({ type: 'ADD_DIVIDER', workspaceId: workspace.id });
+                }}
+              >
+                <SeparatorHorizontal size={13} />
+                添加分隔线
+              </button>
+              <button
+                className="popover-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  sendMessage({ type: 'ARCHIVE_WORKSPACE', workspaceId: workspace.id });
+                }}
+              >
+                <Archive size={13} />
+                归档工作区
+              </button>
+              <button
+                className="popover-item danger"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (tabs.length === 0 && workspace.todos.length === 0) {
+                    sendMessage({
+                      type: 'DELETE_WORKSPACE',
+                      workspaceId: workspace.id,
+                      closeTabs: false,
+                    });
+                  } else {
+                    setConfirmDissolve(true);
+                  }
+                }}
+              >
+                <Trash2 size={13} />
+                解散工作区（保留标签）
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!isCollapsed && (
+        <>
+          <div className="ws-segmented-wrap">
+            <div className="ws-segmented">
+              <button
+                className={`ws-seg-btn ${currentActiveTab === 'tree' ? 'active' : ''}`}
+                onClick={() =>
+                  sendMessage({
+                    type: 'UPDATE_WORKSPACE',
+                    workspaceId: workspace.id,
+                    patch: { activeTab: 'tree' },
+                  })
+                }
+              >
+                <span>链接树</span>
+                <span className="ws-seg-badge">{countLabel}</span>
+              </button>
+              <button
+                className={`ws-seg-btn ${currentActiveTab === 'todos' ? 'active' : ''}`}
+                onClick={() =>
+                  sendMessage({
+                    type: 'UPDATE_WORKSPACE',
+                    workspaceId: workspace.id,
+                    patch: { activeTab: 'todos' },
+                  })
+                }
+              >
+                <span>待办清单</span>
+                {pendingTodos > 0 && <span className="ws-seg-badge">{pendingTodos}</span>}
+              </button>
+            </div>
+          </div>
+
+          <div className="ws-body">
+            {currentActiveTab === 'tree' ? (
+              rows.length > 0 ? (
+                <TabTree
+                  rows={rows}
+                  workspaceId={workspace.id}
+                  locatedTabId={locatedTabId}
+                  draggedTabId={draggedTabId}
+                  draggedDivider={draggedDivider}
+                  forceExpanded={forceExpanded}
+                  onDragStartTab={onDragStartTab}
+                  onDragEndTab={onDragEndTab}
+                  onDragStartDivider={onDragStartDivider}
+                  onDragEndDivider={onDragEndDivider}
+                />
+              ) : (
+                <div className="ws-empty">暂无标签页，可拖入链接到此工作区</div>
+              )
+            ) : (
+              <TodoList workspaceId={workspace.id} todos={workspace.todos} />
+            )}
+          </div>
+        </>
+      )}
+
+      {confirmDissolve && (
+        <div
+          className="confirm-overlay"
+          onClick={() => setConfirmDissolve(false)}
+        >
+          <div
+            className="confirm-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="confirm-title">确定解散「{workspace.name}」？</div>
+            <div className="confirm-desc">
+              {tabs.length > 0 && `当前包含 ${tabs.length} 个标签页（将保留并移至未分组）`}
+              {tabs.length > 0 && workspace.todos.length > 0 && '，'}
+              {workspace.todos.length > 0 && `${workspace.todos.length} 条待办将被清空`}
+              。此操作无法撤销。
+            </div>
+            <div className="confirm-actions">
+              <button
+                className="confirm-btn-cancel"
+                onClick={() => setConfirmDissolve(false)}
+              >
+                取消
+              </button>
+              <button
+                className="confirm-btn-danger"
+                onClick={() => {
+                  setConfirmDissolve(false);
+                  sendMessage({
+                    type: 'DELETE_WORKSPACE',
+                    workspaceId: workspace.id,
+                    closeTabs: false,
+                  });
+                }}
+              >
+                确认解散
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

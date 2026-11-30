@@ -1,0 +1,200 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Circle, Globe, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
+import { applyTheme } from '../shared/theme';
+import { buildArchivedTree, type ArchivedTreeItem } from '../shared/tree';
+import type { AppState, ArchivedWorkspace } from '../shared/types';
+import './archive.css';
+
+function formatDate(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => {
+  const [tab, setTab] = useState<'tree' | 'todos'>('tree');
+  const tree = useMemo(() => buildArchivedTree(archive.tabs), [archive.tabs]);
+
+  const renderBranch = (item: ArchivedTreeItem) => (
+    <div key={item.node.id}>
+      <a
+        className="arc-link-row"
+        href={item.node.url}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {item.node.favIconUrl ? (
+          <img
+            src={item.node.favIconUrl}
+            alt=""
+            style={{ width: 15, height: 15, borderRadius: 4, flexShrink: 0 }}
+          />
+        ) : (
+          <Globe size={14} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
+        )}
+        <span className="arc-link-title">{item.node.title || item.node.url}</span>
+        {item.node.tag && (
+          <span className="tag-pill" data-tone={item.node.tag.tone}>
+            {item.node.tag.label}
+          </span>
+        )}
+      </a>
+      {item.children.length > 0 && (
+        <div className="arc-tree-children">{item.children.map(renderBranch)}</div>
+      )}
+    </div>
+  );
+
+  return (
+    <article className="arc-card" data-ws-color={archive.color}>
+      <div className="arc-header">
+        <div className="arc-title-wrap">
+          <span className="arc-dot" />
+          <span className="arc-name">{archive.name}</span>
+          <span className="arc-date">归档于 {formatDate(archive.archivedAt)}</span>
+        </div>
+
+        <div className="arc-actions">
+          <button
+            className="btn-apple"
+            onClick={() =>
+              sendMessage({
+                type: 'RESTORE_ARCHIVE',
+                archiveId: archive.id,
+                deleteAfter: false,
+              })
+            }
+          >
+            <RotateCcw size={13} />
+            恢复工作区
+          </button>
+          <button
+            className="btn-apple-ghost"
+            title="删除归档"
+            onClick={() => sendMessage({ type: 'DELETE_ARCHIVE', archiveId: archive.id })}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </div>
+
+      <div className="arc-segmented">
+        <button
+          className={`arc-seg-btn ${tab === 'tree' ? 'active' : ''}`}
+          onClick={() => setTab('tree')}
+        >
+          链接树 ({archive.tabs.length})
+        </button>
+        <button
+          className={`arc-seg-btn ${tab === 'todos' ? 'active' : ''}`}
+          onClick={() => setTab('todos')}
+        >
+          待办清单 ({archive.todos.length})
+        </button>
+      </div>
+
+      {tab === 'tree' ? (
+        tree.length > 0 ? (
+          <div>{tree.map(renderBranch)}</div>
+        ) : (
+          <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的链接</div>
+        )
+      ) : archive.todos.length > 0 ? (
+        <div>
+          {archive.todos.map((td) => (
+            <div className={`arc-todo-row ${td.completed ? 'done' : ''}`} key={td.id}>
+              {td.completed ? (
+                <CheckCircle2 size={15} style={{ color: 'var(--ws-accent)' }} />
+              ) : (
+                <Circle size={15} style={{ color: 'var(--text-tertiary)' }} />
+              )}
+              <span>{td.title}</span>
+              {td.dueAt && (
+                <span style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                  {formatDate(td.dueAt)}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的待办</div>
+      )}
+    </article>
+  );
+};
+
+export const App: React.FC = () => {
+  const [state, setState] = useState<AppState | null>(null);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    fetchAppState()
+      .then((s) => {
+        setState(s);
+        applyTheme(s.settings.theme);
+      })
+      .catch(() => {});
+    return subscribeEvents((evt) => {
+      if (evt.type === 'STATE_UPDATED') {
+        setState(evt.state);
+        applyTheme(evt.state.settings.theme);
+      }
+    });
+  }, []);
+
+  const filtered = useMemo(() => {
+    const list = state?.archives ?? [];
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (arc) =>
+        arc.name.toLowerCase().includes(q) ||
+        arc.tabs.some(
+          (t) =>
+            t.title.toLowerCase().includes(q) ||
+            t.url.toLowerCase().includes(q) ||
+            t.tag?.label.toLowerCase().includes(q)
+        ) ||
+        arc.todos.some((td) => td.title.toLowerCase().includes(q))
+    );
+  }, [state, query]);
+
+  return (
+    <div className="page-shell">
+      <div className="page-container">
+        <header className="page-header">
+          <div>
+            <h1 className="page-title">归档工作区</h1>
+            <p className="page-subtitle">随时翻看已归档的链接树与待办清单，或一键恢复</p>
+          </div>
+          <div className="search-box">
+            <Search size={14} style={{ color: 'var(--text-tertiary)' }} />
+            <input
+              placeholder="搜索工作区、链接或待办…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        </header>
+
+        {filtered.length === 0 ? (
+          <div className="empty-state">
+            {query ? '没有匹配的归档工作区' : '还没有归档的工作区'}
+          </div>
+        ) : (
+          <div className="archive-grid">
+            {filtered.map((arc) => (
+              <ArchivedCard key={arc.id} archive={arc} />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
