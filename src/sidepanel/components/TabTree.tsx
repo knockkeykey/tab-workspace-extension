@@ -197,6 +197,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           }
         }}
         onDrop={(e) => {
+          if (e.dataTransfer.types.includes('application/x-tabspace-workspace')) return;
           e.preventDefault();
           e.stopPropagation();
           const rect = e.currentTarget.getBoundingClientRect();
@@ -424,6 +425,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             }
           }}
           onDrop={(e) => {
+            if (e.dataTransfer.types.includes('application/x-tabspace-workspace')) return;
             e.preventDefault();
             e.stopPropagation();
             const rect = e.currentTarget.getBoundingClientRect();

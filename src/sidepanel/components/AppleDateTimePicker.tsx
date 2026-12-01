@@ -345,7 +345,7 @@ export const AppleDateTimePicker: React.FC<AppleDateTimePickerProps> = ({
       >
         <Calendar size={11} className="apple-dt-trigger-icon" />
         <span className="apple-dt-trigger-text">
-          {showActiveValue ? formatTriggerLabel(value) : '自定义'}
+          {showActiveValue ? formatTriggerLabel(value) : '自定义日期'}
         </span>
         {showActiveValue && (
           <span

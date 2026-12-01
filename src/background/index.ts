@@ -35,6 +35,11 @@ import { getCanonicalUrlKey, getDomainLabel, isTrackableUrl } from '../shared/ur
 
 const TAB_GROUP_NONE = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
 const ALARM_TODO_CHECK = 'tabspace_todo_check';
+const ALARM_TODO_PREFIX = 'tabspace_todo_';
+
+function todoAlarmName(todoId: string): string {
+  return `${ALARM_TODO_PREFIX}${todoId}`;
+}
 
 let state: AppState = createInitialState();
 let initPromise: Promise<void> | null = null;
@@ -750,13 +755,15 @@ async function checkTodoReminders(): Promise<void> {
   for (const ws of state.workspaces) {
     for (const todo of ws.todos) {
       if (todo.completed || !todo.dueAt || todo.notified) continue;
-      if (todo.dueAt - now <= leadMs) {
+      const effectiveLeadMs =
+        todo.isCountdown || todo.dueAt - todo.createdAt <= leadMs ? 0 : leadMs;
+      if (todo.dueAt - now <= effectiveLeadMs) {
         todo.notified = true;
         changed = true;
         chrome.notifications.create(`todo_${ws.id}_${todo.id}`, {
           type: 'basic',
           iconUrl: 'icons/icon-128.png',
-          title: `待办提醒 · ${ws.name}`,
+          title: `${todo.isCountdown ? '倒计时结束' : '待办提醒'} · ${ws.name}`,
           message: todo.title,
           priority: 1,
         });
@@ -779,7 +786,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM_TODO_CHECK) {
+  if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_TODO_PREFIX)) {
     checkTodoReminders().catch(() => {});
   }
 });
@@ -1052,6 +1059,23 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
+    case 'REORDER_WORKSPACE': {
+      if (msg.workspaceId === msg.targetWorkspaceId) return { ok: false };
+      const fromIdx = state.workspaces.findIndex((w) => w.id === msg.workspaceId);
+      const targetExists = state.workspaces.some((w) => w.id === msg.targetWorkspaceId);
+      if (fromIdx === -1 || !targetExists) return { ok: false };
+      const [moved] = state.workspaces.splice(fromIdx, 1);
+      const targetIdx = state.workspaces.findIndex((w) => w.id === msg.targetWorkspaceId);
+      if (targetIdx === -1) {
+        state.workspaces.splice(fromIdx, 0, moved);
+        return { ok: false };
+      }
+      const insertIdx = msg.position === 'before' ? targetIdx : targetIdx + 1;
+      state.workspaces.splice(insertIdx, 0, moved);
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
     case 'SET_ALL_WORKSPACES_COLLAPSED': {
       const now = Date.now();
       for (const ws of state.workspaces) {
@@ -1267,15 +1291,21 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
     case 'ADD_TODO': {
       const ws = findWorkspaceById(msg.workspaceId);
       if (!ws || !msg.title.trim()) return { ok: false };
+      const todoId = uid('todo');
+      const now = Date.now();
       ws.todos.push({
-        id: uid('todo'),
+        id: todoId,
         title: msg.title.trim(),
         completed: false,
         dueAt: msg.dueAt,
+        isCountdown: msg.isCountdown,
         notified: false,
-        createdAt: Date.now(),
+        createdAt: now,
       });
-      ws.updatedAt = Date.now();
+      if (msg.isCountdown && msg.dueAt && msg.dueAt > now) {
+        chrome.alarms.create(todoAlarmName(todoId), { when: msg.dueAt }).catch(() => {});
+      }
+      ws.updatedAt = now;
       persistAndBroadcast(true);
       return { ok: true };
     }
@@ -1288,6 +1318,11 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
         todo.notified = false;
       }
       Object.assign(todo, msg.patch);
+      if (todo.completed) {
+        chrome.alarms.clear(todoAlarmName(todo.id)).catch(() => {});
+      } else if (todo.isCountdown && todo.dueAt && todo.dueAt > Date.now()) {
+        chrome.alarms.create(todoAlarmName(todo.id), { when: todo.dueAt }).catch(() => {});
+      }
       ws.updatedAt = Date.now();
       persistAndBroadcast(true);
       return { ok: true };
@@ -1297,6 +1332,7 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       const ws = findWorkspaceById(msg.workspaceId);
       if (!ws) return { ok: false };
       ws.todos = ws.todos.filter((t) => t.id !== msg.todoId);
+      chrome.alarms.clear(todoAlarmName(msg.todoId)).catch(() => {});
       ws.updatedAt = Date.now();
       persistAndBroadcast(true);
       return { ok: true };

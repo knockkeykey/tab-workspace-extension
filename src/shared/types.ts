@@ -23,6 +23,7 @@ export interface TodoItem {
   title: string;
   completed: boolean;
   dueAt?: number; // Unix ms
+  isCountdown?: boolean;
   notified?: boolean;
   createdAt: number;
 }
@@ -149,13 +150,19 @@ export type RuntimeMessage =
   | { type: 'GET_STATE' }
   | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId }
   | { type: 'UPDATE_WORKSPACE'; workspaceId: string; patch: Partial<Pick<Workspace, 'name' | 'color' | 'collapsed' | 'activeTab'>> }
+  | {
+      type: 'REORDER_WORKSPACE';
+      workspaceId: string;
+      targetWorkspaceId: string;
+      position: 'before' | 'after';
+    }
   | { type: 'SET_ALL_WORKSPACES_COLLAPSED'; collapsed: boolean }
   | { type: 'DELETE_WORKSPACE'; workspaceId: string; closeTabs?: boolean }
   | { type: 'ARCHIVE_WORKSPACE'; workspaceId: string }
   | { type: 'RESTORE_ARCHIVE'; archiveId: string; tabIds?: string[]; deleteAfter?: boolean }
   | { type: 'DELETE_ARCHIVE'; archiveId: string }
-  | { type: 'ADD_TODO'; workspaceId: string; title: string; dueAt?: number }
-  | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt'>> }
+  | { type: 'ADD_TODO'; workspaceId: string; title: string; dueAt?: number; isCountdown?: boolean }
+  | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }

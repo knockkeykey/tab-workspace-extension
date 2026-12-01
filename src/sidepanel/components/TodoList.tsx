@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Check, Clock, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Clock, Plus, Timer, Trash2 } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
 import type { TodoItem } from '../../shared/types';
+import { AppleCountdownPicker } from './AppleCountdownPicker';
 import { AppleDateTimePicker } from './AppleDateTimePicker';
 
 interface TodoListProps {
@@ -9,10 +10,32 @@ interface TodoListProps {
   todos: TodoItem[];
 }
 
-function formatDue(ts: number): { label: string; overdue: boolean } {
-  const now = new Date();
+type CountdownPreset = '10m' | '30m' | '1h';
+type SchedulePreset = 'today' | 'tomorrow' | 'friday';
+type DuePreset = 'none' | CountdownPreset | SchedulePreset | 'custom-countdown' | 'custom-date';
+
+const COUNTDOWN_MINUTES: Record<CountdownPreset, number> = {
+  '10m': 10,
+  '30m': 30,
+  '1h': 60,
+};
+
+function isCountdownPreset(preset: DuePreset): preset is CountdownPreset {
+  return preset === '10m' || preset === '30m' || preset === '1h';
+}
+
+function isSchedulePreset(preset: DuePreset): preset is SchedulePreset {
+  return preset === 'today' || preset === 'tomorrow' || preset === 'friday';
+}
+
+function formatDue(
+  ts: number,
+  nowMs: number,
+  completed: boolean,
+  isCountdown?: boolean,
+): { label: string; overdue: boolean; countdown: boolean } {
+  const now = new Date(nowMs);
   const d = new Date(ts);
-  const overdue = ts < Date.now();
   const sameDay =
     now.getFullYear() === d.getFullYear() &&
     now.getMonth() === d.getMonth() &&
@@ -20,22 +43,68 @@ function formatDue(ts: number): { label: string; overdue: boolean } {
 
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  if (sameDay) return { label: `今天 ${hh}:${mm}`, overdue };
+  const hhmm = `${hh}:${mm}`;
 
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  if (
-    tomorrow.getFullYear() === d.getFullYear() &&
-    tomorrow.getMonth() === d.getMonth() &&
-    tomorrow.getDate() === d.getDate()
-  ) {
-    return { label: `明天 ${hh}:${mm}`, overdue };
+  let staticLabel: string;
+  if (sameDay) {
+    staticLabel = `今天 ${hhmm}`;
+  } else {
+    const tomorrow = new Date(now);
+    tomorrow.setDate(now.getDate() + 1);
+    if (
+      tomorrow.getFullYear() === d.getFullYear() &&
+      tomorrow.getMonth() === d.getMonth() &&
+      tomorrow.getDate() === d.getDate()
+    ) {
+      staticLabel = `明天 ${hhmm}`;
+    } else {
+      staticLabel = `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`;
+    }
   }
 
-  return { label: `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`, overdue };
+  if (completed) {
+    return { label: staticLabel, overdue: false, countdown: false };
+  }
+
+  const diff = ts - nowMs;
+  if (diff <= 0) {
+    return {
+      label: `已超时 · ${sameDay ? hhmm : staticLabel}`,
+      overdue: true,
+      countdown: false,
+    };
+  }
+
+  if (diff < 60 * 60_000) {
+    const totalSec = Math.ceil(diff / 1000);
+    const remMin = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const remSec = String(totalSec % 60).padStart(2, '0');
+    return {
+      label: `剩余 ${remMin}:${remSec} · ${hhmm}`,
+      overdue: false,
+      countdown: true,
+    };
+  }
+
+  if (diff <= 6 * 60 * 60_000 || isCountdown) {
+    const totalMin = Math.ceil(diff / 60_000);
+    const hours = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    const rem = mins > 0 ? `${hours}小时${mins}分` : `${hours}小时`;
+    return {
+      label: `剩余 ${rem} · ${sameDay ? hhmm : staticLabel}`,
+      overdue: false,
+      countdown: true,
+    };
+  }
+
+  return { label: staticLabel, overdue: false, countdown: false };
 }
 
-function presetTimestamp(kind: 'today' | 'tomorrow' | 'friday'): number {
+function presetTimestamp(kind: CountdownPreset | SchedulePreset): number {
+  if (isCountdownPreset(kind)) {
+    return Date.now() + COUNTDOWN_MINUTES[kind] * 60_000;
+  }
   const d = new Date();
   d.setSeconds(0, 0);
   if (kind === 'today') {
@@ -58,24 +127,53 @@ function presetTimestamp(kind: 'today' | 'tomorrow' | 'friday'): number {
 
 export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
   const [title, setTitle] = useState('');
-  const [duePreset, setDuePreset] = useState<'none' | 'today' | 'tomorrow' | 'friday' | 'custom'>('none');
+  const [duePreset, setDuePreset] = useState<DuePreset>('none');
   const [customTimestamp, setCustomTimestamp] = useState<number | null>(null);
+  const [customCountdownMinutes, setCustomCountdownMinutes] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const hasActiveDue = todos.some((t) => !t.completed && t.dueAt !== undefined);
+  const hasMinuteCountdown = todos.some(
+    (t) =>
+      !t.completed &&
+      t.dueAt !== undefined &&
+      t.dueAt > nowMs &&
+      t.dueAt - nowMs <= 60 * 60_000,
+  );
+
+  useEffect(() => {
+    if (!hasActiveDue) return;
+    const intervalMs = hasMinuteCountdown ? 1000 : 15_000;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [hasActiveDue, hasMinuteCountdown]);
 
   const handleAdd = async () => {
     const trimmed = title.trim();
     if (!trimmed) return;
 
     let dueAt: number | undefined;
-    if (duePreset === 'today' || duePreset === 'tomorrow' || duePreset === 'friday') {
+    let isCountdown = false;
+    if (isCountdownPreset(duePreset)) {
       dueAt = presetTimestamp(duePreset);
-    } else if (duePreset === 'custom' && customTimestamp !== null) {
+      isCountdown = true;
+    } else if (duePreset === 'custom-countdown' && customCountdownMinutes !== null) {
+      dueAt = Date.now() + customCountdownMinutes * 60_000;
+      isCountdown = true;
+    } else if (isSchedulePreset(duePreset)) {
+      dueAt = presetTimestamp(duePreset);
+    } else if (duePreset === 'custom-date' && customTimestamp !== null) {
       dueAt = customTimestamp;
     }
 
-    await sendMessage({ type: 'ADD_TODO', workspaceId, title: trimmed, dueAt });
+    await sendMessage({ type: 'ADD_TODO', workspaceId, title: trimmed, dueAt, isCountdown });
+    setNowMs(Date.now());
     setTitle('');
     setDuePreset('none');
     setCustomTimestamp(null);
+    setCustomCountdownMinutes(null);
   };
 
   const sorted = [...todos].sort((a, b) => {
@@ -86,13 +184,19 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
     return a.createdAt - b.createdAt;
   });
 
+  const togglePreset = (preset: CountdownPreset | SchedulePreset) => {
+    setDuePreset((cur) => (cur === preset ? 'none' : preset));
+  };
+
   return (
     <div className="todo-wrap">
       {sorted.length === 0 ? (
         <div className="ws-empty">暂无待办事项</div>
       ) : (
         sorted.map((todo) => {
-          const due = todo.dueAt ? formatDue(todo.dueAt) : null;
+          const due = todo.dueAt
+            ? formatDue(todo.dueAt, nowMs, todo.completed, todo.isCountdown)
+            : null;
           return (
             <div className="todo-item" key={todo.id}>
               <button
@@ -114,8 +218,16 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
                   {todo.title}
                 </div>
                 {due && (
-                  <div className={`todo-due ${due.overdue && !todo.completed ? 'overdue' : ''}`}>
-                    <Clock size={10} />
+                  <div
+                    className={`todo-due ${
+                      due.overdue && !todo.completed
+                        ? 'overdue'
+                        : due.countdown && !todo.completed
+                          ? 'countdown'
+                          : ''
+                    }`}
+                  >
+                    {due.countdown ? <Timer size={10} /> : <Clock size={10} />}
                     <span>{due.label}</span>
                   </div>
                 )}
@@ -158,36 +270,68 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
         <div className="todo-quick-times">
           <button
             type="button"
+            className={`time-chip ${duePreset === '10m' ? 'active' : ''}`}
+            onClick={() => togglePreset('10m')}
+          >
+            10分钟后
+          </button>
+          <button
+            type="button"
+            className={`time-chip ${duePreset === '30m' ? 'active' : ''}`}
+            onClick={() => togglePreset('30m')}
+          >
+            半小时后
+          </button>
+          <button
+            type="button"
+            className={`time-chip ${duePreset === '1h' ? 'active' : ''}`}
+            onClick={() => togglePreset('1h')}
+          >
+            1小时后
+          </button>
+          <button
+            type="button"
             className={`time-chip ${duePreset === 'today' ? 'active' : ''}`}
-            onClick={() => setDuePreset(duePreset === 'today' ? 'none' : 'today')}
+            onClick={() => togglePreset('today')}
           >
             今天
           </button>
           <button
             type="button"
             className={`time-chip ${duePreset === 'tomorrow' ? 'active' : ''}`}
-            onClick={() => setDuePreset(duePreset === 'tomorrow' ? 'none' : 'tomorrow')}
+            onClick={() => togglePreset('tomorrow')}
           >
             明天
           </button>
           <button
             type="button"
             className={`time-chip ${duePreset === 'friday' ? 'active' : ''}`}
-            onClick={() => setDuePreset(duePreset === 'friday' ? 'none' : 'friday')}
+            onClick={() => togglePreset('friday')}
           >
             本周五
           </button>
+          <AppleCountdownPicker
+            value={customCountdownMinutes}
+            seedMinutes={isCountdownPreset(duePreset) ? COUNTDOWN_MINUTES[duePreset] : null}
+            active={duePreset === 'custom-countdown'}
+            onChange={(mins) => {
+              setCustomCountdownMinutes(mins);
+              setDuePreset(mins !== null ? 'custom-countdown' : 'none');
+            }}
+          />
           <AppleDateTimePicker
             value={customTimestamp}
             seedTimestamp={
-              duePreset === 'today' || duePreset === 'tomorrow' || duePreset === 'friday'
+              isCountdownPreset(duePreset) || isSchedulePreset(duePreset)
                 ? presetTimestamp(duePreset)
-                : null
+                : duePreset === 'custom-countdown' && customCountdownMinutes !== null
+                  ? Date.now() + customCountdownMinutes * 60_000
+                  : null
             }
-            active={duePreset === 'custom'}
+            active={duePreset === 'custom-date'}
             onChange={(ts) => {
               setCustomTimestamp(ts);
-              setDuePreset(ts !== null ? 'custom' : 'none');
+              setDuePreset(ts !== null ? 'custom-date' : 'none');
             }}
           />
         </div>

@@ -41,6 +41,11 @@ export const App: React.FC = () => {
     workspaceId: string;
     dividerId: string;
   } | null>(null);
+  const [draggedWorkspaceId, setDraggedWorkspaceId] = useState<string | null>(null);
+  const [workspaceDropTarget, setWorkspaceDropTarget] = useState<{
+    workspaceId: string;
+    position: 'before' | 'after';
+  } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const locateTimerRef = useRef<number | null>(null);
@@ -106,6 +111,16 @@ export const App: React.FC = () => {
     window.addEventListener('dragend', clearDrag);
     return () => window.removeEventListener('dragend', clearDrag);
   }, [draggedTabId]);
+
+  useEffect(() => {
+    if (draggedWorkspaceId === null) return;
+    const clearWsDrag = () => {
+      setDraggedWorkspaceId(null);
+      setWorkspaceDropTarget(null);
+    };
+    window.addEventListener('dragend', clearWsDrag);
+    return () => window.removeEventListener('dragend', clearWsDrag);
+  }, [draggedWorkspaceId]);
 
   const { tabsByWorkspace, tabCountsByWorkspace, ungroupedTabs } = useMemo(() => {
     const map = new Map<string, TabNode[]>();
@@ -283,6 +298,24 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleDropWorkspace = async (
+    sourceWorkspaceId: string,
+    targetWorkspaceId: string,
+    position: 'before' | 'after'
+  ) => {
+    setDraggedWorkspaceId(null);
+    setWorkspaceDropTarget(null);
+    if (!sourceWorkspaceId || !targetWorkspaceId || sourceWorkspaceId === targetWorkspaceId) {
+      return;
+    }
+    await sendMessage({
+      type: 'REORDER_WORKSPACE',
+      workspaceId: sourceWorkspaceId,
+      targetWorkspaceId,
+      position,
+    });
+  };
+
   return (
     <div className="sp-shell">
       <header className="sp-header">
@@ -398,6 +431,11 @@ export const App: React.FC = () => {
             locatedWorkspaceId={locatedWorkspaceId}
             draggedTabId={draggedTabId}
             draggedDivider={draggedDivider}
+            draggedWorkspaceId={draggedWorkspaceId}
+            workspaceDropPosition={
+              workspaceDropTarget?.workspaceId === ws.id ? workspaceDropTarget.position : null
+            }
+            canDragWorkspace={!isSearching}
             forceExpanded={isSearching}
             hideDividers={isSearching}
             forceActiveTab={forceActiveTab}
@@ -407,6 +445,27 @@ export const App: React.FC = () => {
               setDraggedDivider({ workspaceId, dividerId })
             }
             onDragEndDivider={() => setDraggedDivider(null)}
+            onDragStartWorkspace={(workspaceId) => {
+              setDraggedWorkspaceId(workspaceId);
+              setWorkspaceDropTarget(null);
+            }}
+            onDragEndWorkspace={() => {
+              setDraggedWorkspaceId(null);
+              setWorkspaceDropTarget(null);
+            }}
+            onDragOverWorkspace={(targetWorkspaceId, position) => {
+              setWorkspaceDropTarget((prev) =>
+                prev?.workspaceId === targetWorkspaceId && prev.position === position
+                  ? prev
+                  : { workspaceId: targetWorkspaceId, position }
+              );
+            }}
+            onDragLeaveWorkspace={(targetWorkspaceId) => {
+              setWorkspaceDropTarget((prev) =>
+                prev?.workspaceId === targetWorkspaceId ? null : prev
+              );
+            }}
+            onDropWorkspace={handleDropWorkspace}
             onShowToast={showToast}
           />
         ))}

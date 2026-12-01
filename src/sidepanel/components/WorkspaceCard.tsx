@@ -3,6 +3,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  LayoutGrid,
   MoreHorizontal,
   Pencil,
   SeparatorHorizontal,
@@ -24,6 +25,9 @@ interface WorkspaceCardProps {
   locatedWorkspaceId: string | null;
   draggedTabId: number | null;
   draggedDivider: { workspaceId: string; dividerId: string } | null;
+  draggedWorkspaceId: string | null;
+  workspaceDropPosition: 'before' | 'after' | null;
+  canDragWorkspace?: boolean;
   forceExpanded?: boolean;
   hideDividers?: boolean;
   forceActiveTab?: 'tree' | 'todos';
@@ -31,6 +35,15 @@ interface WorkspaceCardProps {
   onDragEndTab: () => void;
   onDragStartDivider: (workspaceId: string, dividerId: string) => void;
   onDragEndDivider: () => void;
+  onDragStartWorkspace: (workspaceId: string) => void;
+  onDragEndWorkspace: () => void;
+  onDragOverWorkspace: (targetWorkspaceId: string, position: 'before' | 'after') => void;
+  onDragLeaveWorkspace: (targetWorkspaceId: string) => void;
+  onDropWorkspace: (
+    sourceWorkspaceId: string,
+    targetWorkspaceId: string,
+    position: 'before' | 'after'
+  ) => void;
   onShowToast: (text: string) => void;
 }
 
@@ -42,6 +55,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   locatedWorkspaceId,
   draggedTabId,
   draggedDivider,
+  draggedWorkspaceId,
+  workspaceDropPosition,
+  canDragWorkspace = true,
   forceExpanded = false,
   hideDividers = false,
   forceActiveTab,
@@ -49,6 +65,11 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   onDragEndTab,
   onDragStartDivider,
   onDragEndDivider,
+  onDragStartWorkspace,
+  onDragEndWorkspace,
+  onDragOverWorkspace,
+  onDragLeaveWorkspace,
+  onDropWorkspace,
   onShowToast,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -120,25 +141,63 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     }
   };
 
+  const isHeaderDraggable = canDragWorkspace && !renaming && !menuOpen;
+  const isDraggingSelf = draggedWorkspaceId === workspace.id;
+
   return (
     <section
       id={`ws-card-${workspace.id}`}
       className={[
         'ws-card',
         dragOverCard ? 'drag-over-card' : '',
+        isDraggingSelf ? 'is-dragging-ws' : '',
+        workspaceDropPosition === 'before' ? 'ws-drop-before' : '',
+        workspaceDropPosition === 'after' ? 'ws-drop-after' : '',
         locatedWorkspaceId === workspace.id ? 'locate-pulse' : '',
       ]
         .filter(Boolean)
         .join(' ')}
       data-ws-color={workspace.color}
       onDragOver={(e) => {
+        if (draggedWorkspaceId !== null) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          if (draggedWorkspaceId !== workspace.id) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const pos: 'before' | 'after' =
+              e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+            onDragOverWorkspace(workspace.id, pos);
+          }
+          return;
+        }
         if (draggedTabId !== null) {
           e.preventDefault();
           setDragOverCard(true);
         }
       }}
-      onDragLeave={() => setDragOverCard(false)}
+      onDragLeave={(e) => {
+        if (draggedWorkspaceId !== null) {
+          if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node)) {
+            return;
+          }
+          onDragLeaveWorkspace(workspace.id);
+          return;
+        }
+        setDragOverCard(false);
+      }}
       onDrop={(e) => {
+        const droppedWsId =
+          e.dataTransfer.getData('application/x-tabspace-workspace') || draggedWorkspaceId;
+        if (droppedWsId) {
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos: 'before' | 'after' =
+            workspaceDropPosition ??
+            (e.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
+          onDropWorkspace(droppedWsId, workspace.id, pos);
+          return;
+        }
         e.preventDefault();
         setDragOverCard(false);
         const raw = e.dataTransfer.getData('text/plain');
@@ -153,7 +212,28 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         }
       }}
     >
-      <div className="ws-header">
+      <div
+        className={`ws-header ${isHeaderDraggable ? 'is-draggable' : ''}`}
+        draggable={isHeaderDraggable}
+        onDragStart={(e) => {
+          if (!isHeaderDraggable) {
+            e.preventDefault();
+            return;
+          }
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, input, .popover-menu')) {
+            e.preventDefault();
+            return;
+          }
+          e.stopPropagation();
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-tabspace-workspace', workspace.id);
+          onDragStartWorkspace(workspace.id);
+        }}
+        onDragEnd={() => {
+          onDragEndWorkspace();
+        }}
+      >
         <div className="ws-header-left">
           <button
             className="ws-collapse-btn"
@@ -167,7 +247,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
           >
             {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
           </button>
-          <span className="ws-color-dot" />
+          <span className="ws-icon" aria-hidden="true">
+            <LayoutGrid size={14} />
+          </span>
           {renaming ? (
             <input
               className="ws-title-input"
