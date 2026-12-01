@@ -546,70 +546,25 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* 3. Smart Grouping (Independent Section) */}
+        {/* 3. Smart Grouping (Manual-Only Section) */}
         <section className="opt-section">
           <div className="opt-section-title">
-            智能分组
+            智能整理规则
             <HelpTip
-              text="与自动打标签独立配置：仅针对从外部打开、尚未归属任何工作区的散落标签生效。不会拆走已有工作区中的标签，也不会自动把外部链接塞进已有工作区。"
+              text="仅在侧边栏「未分组」区域手动点击「智能整理」按钮时生效，不会自动移动或拆走已有工作区中的标签。"
             />
           </div>
           <div className="opt-card opt-card-visible" data-ws-color="blue">
-            <div className="opt-row">
-              <div>
-                <div className="opt-row-title">外部散落链接自动智能分组</div>
-                <div className="opt-row-desc">
-                  开启后，未分组标签达到成组阈值时自动新建对应工作区
-                </div>
-              </div>
-              <button
-                className={`apple-switch ${settings.smartGroupEnabled ? 'on' : ''}`}
-                onClick={() =>
-                  save({ ...settings, smartGroupEnabled: !settings.smartGroupEnabled })
-                }
-              />
-            </div>
-
-            <div className="opt-row">
-              <div>
-                <div className="opt-row-title field-label-row">
-                  自动成组阈值
-                  <HelpTip
-                    text="未分组区域中，归属同一分组规则的标签达到该数量时才自动创建新工作区。设为 1 表示只要打开 1 个匹配标签就立即成组。"
-                  />
-                </div>
-                <div className="opt-row-desc">
-                  达到几个同类标签时自动创建新工作区
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  className="num-input"
-                  value={settings.smartGroupThreshold}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      smartGroupThreshold: Math.max(1, Number(e.target.value) || 1),
-                    })
-                  }
-                />
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>个</span>
-              </div>
-            </div>
-
             {/* Smart Group Mappings */}
             <div className="sg-subhead">
               <span className="field-label-row">
                 分组映射规则
                 <HelpTip
-                  text="配置每个自动工作区包含哪些标签。多个细分标签可归入同一个工作区，无需重复写 URL 正则。"
+                  text="配置点击「智能整理」时，每个新工作区包含哪些标签。多个细分标签可归入同一个工作区，无需重复写 URL 正则。"
                   example="例如：「ONES」工作区勾选 ones-缺陷、ones-子任务、ones-需求、ONES"
                 />
               </span>
-              <span className="opt-section-hint">点击下方标签勾选归属关系</span>
+              <span className="opt-section-hint">点击下方标签勾选归属关系（仅手动点击智能整理时生效）</span>
             </div>
 
             {settings.smartGroupRules.map((group) => (

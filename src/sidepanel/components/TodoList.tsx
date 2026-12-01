@@ -1,27 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Clock, Plus, Timer, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CalendarDays, Plus, X } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
 import type { TodoItem } from '../../shared/types';
 import { AppleCountdownPicker } from './AppleCountdownPicker';
 import { AppleDateTimePicker } from './AppleDateTimePicker';
+import { isSameDay, TodoCalendarView } from './TodoCalendarView';
 
 interface TodoListProps {
   workspaceId: string;
   todos: TodoItem[];
 }
 
-type CountdownPreset = '10m' | '30m' | '1h';
+type CountdownPreset = '10m' | '30m';
 type SchedulePreset = 'today' | 'tomorrow' | 'friday';
 type DuePreset = 'none' | CountdownPreset | SchedulePreset | 'custom-countdown' | 'custom-date';
 
 const COUNTDOWN_MINUTES: Record<CountdownPreset, number> = {
   '10m': 10,
   '30m': 30,
-  '1h': 60,
 };
 
 function isCountdownPreset(preset: DuePreset): preset is CountdownPreset {
-  return preset === '10m' || preset === '30m' || preset === '1h';
+  return preset === '10m' || preset === '30m';
 }
 
 function isSchedulePreset(preset: DuePreset): preset is SchedulePreset {
@@ -36,10 +36,7 @@ function formatDue(
 ): { label: string; overdue: boolean; countdown: boolean } {
   const now = new Date(nowMs);
   const d = new Date(ts);
-  const sameDay =
-    now.getFullYear() === d.getFullYear() &&
-    now.getMonth() === d.getMonth() &&
-    now.getDate() === d.getDate();
+  const sameDay = isSameDay(now, d);
 
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
@@ -51,11 +48,7 @@ function formatDue(
   } else {
     const tomorrow = new Date(now);
     tomorrow.setDate(now.getDate() + 1);
-    if (
-      tomorrow.getFullYear() === d.getFullYear() &&
-      tomorrow.getMonth() === d.getMonth() &&
-      tomorrow.getDate() === d.getDate()
-    ) {
+    if (isSameDay(tomorrow, d)) {
       staticLabel = `明天 ${hhmm}`;
     } else {
       staticLabel = `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`;
@@ -125,12 +118,43 @@ function presetTimestamp(kind: CountdownPreset | SchedulePreset): number {
   return d.getTime();
 }
 
+function defaultTimestampForDate(date: Date, nowMs: number): number {
+  const now = new Date(nowMs);
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 10, 0, 0, 0);
+  if (isSameDay(d, now)) {
+    d.setHours(18, 0, 0, 0);
+    if (d.getTime() <= nowMs) {
+      d.setHours(now.getHours() + 1, 0, 0, 0);
+    }
+  }
+  return d.getTime();
+}
+
+function formatCalendarBindLabel(ts: number, nowMs: number): string {
+  const now = new Date(nowMs);
+  const d = new Date(ts);
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (isSameDay(d, now)) return `今天 ${hhmm}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  if (isSameDay(d, tomorrow)) return `明天 ${hhmm}`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`;
+  }
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hhmm}`;
+}
+
 export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
   const [title, setTitle] = useState('');
   const [duePreset, setDuePreset] = useState<DuePreset>('none');
   const [customTimestamp, setCustomTimestamp] = useState<number | null>(null);
   const [customCountdownMinutes, setCustomCountdownMinutes] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [selectedDate, setSelectedDate] = useState<Date>(() => {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  });
+  const [calendarBindDismissed, setCalendarBindDismissed] = useState(false);
 
   const hasActiveDue = todos.some((t) => !t.completed && t.dueAt !== undefined);
   const hasMinuteCountdown = todos.some(
@@ -150,6 +174,34 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
     return () => window.clearInterval(timer);
   }, [hasActiveDue, hasMinuteCountdown]);
 
+  const calendarBoundTimestamp = useMemo(() => {
+    if (calendarBindDismissed || duePreset !== 'none') {
+      return null;
+    }
+    return defaultTimestampForDate(selectedDate, nowMs);
+  }, [calendarBindDismissed, duePreset, selectedDate, nowMs]);
+
+  const handleSelectDate = (date: Date) => {
+    setSelectedDate(date);
+    setCalendarBindDismissed(false);
+    setDuePreset('none');
+    setCustomTimestamp(null);
+    setCustomCountdownMinutes(null);
+  };
+
+  const handleToggleTodo = (todo: TodoItem) => {
+    sendMessage({
+      type: 'UPDATE_TODO',
+      workspaceId,
+      todoId: todo.id,
+      patch: { completed: !todo.completed },
+    });
+  };
+
+  const handleDeleteTodo = (todoId: string) => {
+    sendMessage({ type: 'DELETE_TODO', workspaceId, todoId });
+  };
+
   const handleAdd = async () => {
     const trimmed = title.trim();
     if (!trimmed) return;
@@ -166,6 +218,8 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
       dueAt = presetTimestamp(duePreset);
     } else if (duePreset === 'custom-date' && customTimestamp !== null) {
       dueAt = customTimestamp;
+    } else if (calendarBoundTimestamp !== null) {
+      dueAt = defaultTimestampForDate(selectedDate, Date.now());
     }
 
     await sendMessage({ type: 'ADD_TODO', workspaceId, title: trimmed, dueAt, isCountdown });
@@ -176,82 +230,43 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
     setCustomCountdownMinutes(null);
   };
 
-  const sorted = [...todos].sort((a, b) => {
-    if (a.completed !== b.completed) return a.completed ? 1 : -1;
-    if (a.dueAt && b.dueAt) return a.dueAt - b.dueAt;
-    if (a.dueAt) return -1;
-    if (b.dueAt) return 1;
-    return a.createdAt - b.createdAt;
-  });
-
   const togglePreset = (preset: CountdownPreset | SchedulePreset) => {
     setDuePreset((cur) => (cur === preset ? 'none' : preset));
   };
 
+  const pendingCount = todos.filter((t) => !t.completed).length;
+
   return (
     <div className="todo-wrap">
-      {sorted.length === 0 ? (
-        <div className="ws-empty">暂无待办事项</div>
-      ) : (
-        sorted.map((todo) => {
-          const due = todo.dueAt
-            ? formatDue(todo.dueAt, nowMs, todo.completed, todo.isCountdown)
-            : null;
-          return (
-            <div className="todo-item" key={todo.id}>
-              <button
-                className={`todo-check ${todo.completed ? 'checked' : ''}`}
-                onClick={() =>
-                  sendMessage({
-                    type: 'UPDATE_TODO',
-                    workspaceId,
-                    todoId: todo.id,
-                    patch: { completed: !todo.completed },
-                  })
-                }
-              >
-                {todo.completed && <Check size={11} strokeWidth={3} />}
-              </button>
+      <div className="todo-view-bar">
+        <span className="todo-view-summary">
+          {todos.length === 0
+            ? '暂无待办'
+            : pendingCount > 0
+              ? `待完成 ${pendingCount} 项`
+              : '已全部完成'}
+        </span>
+      </div>
 
-              <div className="todo-main">
-                <div className={`todo-title ${todo.completed ? 'done' : ''}`}>
-                  {todo.title}
-                </div>
-                {due && (
-                  <div
-                    className={`todo-due ${
-                      due.overdue && !todo.completed
-                        ? 'overdue'
-                        : due.countdown && !todo.completed
-                          ? 'countdown'
-                          : ''
-                    }`}
-                  >
-                    {due.countdown ? <Timer size={10} /> : <Clock size={10} />}
-                    <span>{due.label}</span>
-                  </div>
-                )}
-              </div>
-
-              <button
-                className="todo-del"
-                title="删除待办"
-                onClick={() =>
-                  sendMessage({ type: 'DELETE_TODO', workspaceId, todoId: todo.id })
-                }
-              >
-                <Trash2 size={12} />
-              </button>
-            </div>
-          );
-        })
-      )}
+      <TodoCalendarView
+        todos={todos}
+        nowMs={nowMs}
+        selectedDate={selectedDate}
+        onSelectDate={handleSelectDate}
+        onToggleTodo={handleToggleTodo}
+        onDeleteTodo={handleDeleteTodo}
+        formatDue={formatDue}
+      />
 
       <div className="todo-add-box">
         <div className="todo-add-row">
           <input
             className="todo-add-input"
-            placeholder="添加待办，回车保存…"
+            placeholder={
+              calendarBoundTimestamp !== null
+                ? `添加到 ${formatCalendarBindLabel(calendarBoundTimestamp, nowMs)}，回车保存…`
+                : '添加待办，回车保存…'
+            }
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
@@ -259,6 +274,7 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
             }}
           />
           <button
+            type="button"
             className="icon-btn icon-btn-sm"
             title="添加待办"
             onClick={handleAdd}
@@ -268,6 +284,20 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
         </div>
 
         <div className="todo-quick-times">
+          {calendarBoundTimestamp !== null && (
+            <span className="time-chip-bound" title="新建待办将默认排期到此时间">
+              <CalendarDays size={11} className="time-chip-bound-icon" />
+              <span>{formatCalendarBindLabel(calendarBoundTimestamp, nowMs)}</span>
+              <button
+                type="button"
+                className="time-chip-bound-clear"
+                title="取消日期绑定（建无日期待办）"
+                onClick={() => setCalendarBindDismissed(true)}
+              >
+                <X size={10} strokeWidth={2.5} />
+              </button>
+            </span>
+          )}
           <button
             type="button"
             className={`time-chip ${duePreset === '10m' ? 'active' : ''}`}
@@ -281,13 +311,6 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
             onClick={() => togglePreset('30m')}
           >
             半小时后
-          </button>
-          <button
-            type="button"
-            className={`time-chip ${duePreset === '1h' ? 'active' : ''}`}
-            onClick={() => togglePreset('1h')}
-          >
-            1小时后
           </button>
           <button
             type="button"
@@ -326,7 +349,7 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
                 ? presetTimestamp(duePreset)
                 : duePreset === 'custom-countdown' && customCountdownMinutes !== null
                   ? Date.now() + customCountdownMinutes * 60_000
-                  : null
+                  : calendarBoundTimestamp
             }
             active={duePreset === 'custom-date'}
             onChange={(ts) => {

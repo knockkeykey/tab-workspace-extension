@@ -23,38 +23,98 @@ import type {
   ArchivedTabSnapshot,
   ArchivedWorkspace,
   BroadcastEvent,
+  PanelItemRef,
+  PanelWidget,
+  PomodoroConfig,
+  PomodoroPhase,
+  PomodoroWidget,
+  QuickLinkItem,
+  QuickLinksConfig,
   RuntimeMessage,
   Settings,
   TabNode,
+  TagBadge,
+  WidgetType,
   Workspace,
   WorkspaceColorId,
   WorkspaceDivider,
   WorkspaceRootEntry,
 } from '../shared/types';
 import { getCanonicalUrlKey, getDomainLabel, isTrackableUrl } from '../shared/url';
+import {
+  createDefaultPomodoroConfig,
+  createDefaultPomodoroRuntime,
+  createDefaultQuickLinksConfig,
+  deriveQuickLinkTitle,
+  getPhaseDurationMs,
+  getWidgetCatalogEntry,
+  isSamePanelItem,
+  normalizePanelOrder,
+  normalizeQuickLinkUrl,
+  normalizeTodayCount,
+  POMODORO_PHASE_LABELS,
+  sanitizePomodoroConfig,
+  sanitizeQuickLinksConfig,
+  sanitizeWidget,
+} from '../shared/widgets';
 
 const TAB_GROUP_NONE = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
 const ALARM_TODO_CHECK = 'tabspace_todo_check';
 const ALARM_TODO_PREFIX = 'tabspace_todo_';
+const ALARM_POMODORO_PREFIX = 'tabspace_pomodoro_';
 
 function todoAlarmName(todoId: string): string {
   return `${ALARM_TODO_PREFIX}${todoId}`;
 }
 
+function pomodoroAlarmName(widgetId: string): string {
+  return `${ALARM_POMODORO_PREFIX}${widgetId}`;
+}
+
 let state: AppState = createInitialState();
 let initPromise: Promise<void> | null = null;
 const internalGroupOps = new Set<number>();
+let internalGroupCreateDepth = 0;
+const internalGroupingTabs = new Map<number, { workspaceId: string; token: symbol }>();
 const pendingChildParentMap = new Map<number, { workspaceId: string | null; parentTabId: number }>();
 const subtreeClosingTabs = new Set<number>();
 const dedupClosingTabs = new Set<number>();
 const skipDedupTabs = new Set<number>();
 const lastActiveWorkspaceByWindow = new Map<number, string | null>();
+const duplicatedInheritedTags = new Map<number, { url: string; tag: TagBadge }>();
 let internalTabMoveDepth = 0;
 let pendingDuplicateContext: {
   sourceTabId: number;
+  sourceUrl: string;
   workspaceId: string | null;
   parentTabId: number | null;
+  manualTag: TagBadge | null;
+  autoTag: TagBadge | null;
 } | null = null;
+let pendingWorkspaceTabContext: {
+  workspaceId: string | null;
+} | null = null;
+
+function applyDuplicatedTagInheritance(
+  tabId: number,
+  node: TabNode,
+  sourceUrl: string,
+  manualTag: TagBadge | null,
+  autoTag: TagBadge | null
+): void {
+  if (!node.url && sourceUrl) {
+    node.url = sourceUrl;
+  }
+  if (manualTag) {
+    node.manualTag = { ...manualTag };
+    duplicatedInheritedTags.delete(tabId);
+  } else if (autoTag && (!node.url || node.url === sourceUrl)) {
+    node.autoTag = { ...autoTag };
+    if (sourceUrl) {
+      duplicatedInheritedTags.set(tabId, { url: sourceUrl, tag: { ...autoTag } });
+    }
+  }
+}
 
 function markTabSkipDedup(tabId: number): void {
   skipDedupTabs.add(tabId);
@@ -73,6 +133,7 @@ function broadcast(event: BroadcastEvent): void {
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 function persistAndBroadcast(immediate = false): void {
+  state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
   broadcast({ type: 'STATE_UPDATED', state });
   if (immediate) {
     if (persistTimer) clearTimeout(persistTimer);
@@ -85,6 +146,78 @@ function persistAndBroadcast(immediate = false): void {
     persistTimer = null;
     saveAppState(state).catch(() => {});
   }, 150);
+}
+
+function findWidgetById(id: string | null): PanelWidget | undefined {
+  if (!id) return undefined;
+  return state.widgets.find((w) => w.id === id);
+}
+
+function createWidgetObject(
+  widgetType: WidgetType,
+  name?: string,
+  color?: WorkspaceColorId
+): PanelWidget {
+  const now = Date.now();
+  const entry = getWidgetCatalogEntry(widgetType);
+  const existingCount = state.widgets.filter((w) => w.type === widgetType).length;
+  const defaultName = existingCount === 0 ? entry.defaultName : `${entry.defaultName} ${existingCount + 1}`;
+  if (widgetType === 'quickLinks') {
+    return {
+      id: uid('wgt'),
+      type: 'quickLinks',
+      name: name?.trim() || defaultName,
+      color: color ?? entry.defaultColor,
+      config: createDefaultQuickLinksConfig(),
+      links: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+  const config = createDefaultPomodoroConfig();
+  return {
+    id: uid('wgt'),
+    type: 'pomodoro',
+    name: name?.trim() || defaultName,
+    color: color ?? entry.defaultColor,
+    config,
+    runtime: createDefaultPomodoroRuntime(config, now),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function syncWorkspaceArrayOrderFromPanelOrder(): void {
+  const wsById = new Map(state.workspaces.map((w) => [w.id, w]));
+  const ordered: Workspace[] = [];
+  for (const ref of state.panelOrder) {
+    if (ref.kind === 'workspace') {
+      const ws = wsById.get(ref.id);
+      if (ws) {
+        ordered.push(ws);
+        wsById.delete(ref.id);
+      }
+    }
+  }
+  for (const ws of wsById.values()) ordered.push(ws);
+  state.workspaces = ordered;
+}
+
+function schedulePomodoroAlarm(widget: PomodoroWidget): void {
+  const name = pomodoroAlarmName(widget.id);
+  if (widget.runtime.status === 'running' && widget.runtime.endAt) {
+    chrome.alarms.create(name, { when: Math.max(Date.now() + 200, widget.runtime.endAt) }).catch(() => {});
+  } else {
+    chrome.alarms.clear(name).catch(() => {});
+  }
+}
+
+function rearmAllPomodoroAlarms(): void {
+  for (const widget of state.widgets) {
+    if (widget.type === 'pomodoro') {
+      schedulePomodoroAlarm(widget);
+    }
+  }
 }
 
 function findWorkspaceByChromeGroup(groupId: number): Workspace | undefined {
@@ -308,6 +441,29 @@ function tabFromChrome(
   };
 }
 
+function markInternalGroupingTabs(tabIds: number[], workspaceId: string): symbol {
+  const token = Symbol('groupOp');
+  for (const tid of tabIds) {
+    internalGroupingTabs.set(tid, { workspaceId, token });
+  }
+  return token;
+}
+
+function clearInternalGroupingTabs(tabIds: number[], token: symbol, delayMs = 400): void {
+  const cleanup = () => {
+    for (const tid of tabIds) {
+      if (internalGroupingTabs.get(tid)?.token === token) {
+        internalGroupingTabs.delete(tid);
+      }
+    }
+  };
+  if (delayMs <= 0) {
+    cleanup();
+  } else {
+    setTimeout(cleanup, delayMs);
+  }
+}
+
 async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Promise<void> {
   const validTabIds = tabIds.filter((id) => Boolean(state.tabs[id]));
   if (validTabIds.length === 0) return;
@@ -324,22 +480,34 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
     }
 
     if (targetGroupId !== null) {
+      const token = markInternalGroupingTabs(validTabIds, workspace.id);
       internalGroupOps.add(targetGroupId);
       try {
         await chrome.tabs.group({ groupId: targetGroupId, tabIds: validTabIds });
       } finally {
         setTimeout(() => internalGroupOps.delete(targetGroupId!), 400);
+        clearInternalGroupingTabs(validTabIds, token, 400);
       }
     } else {
       // Group tabs in the window of the first tab
       const firstTab = state.tabs[validTabIds[0]];
       const sameWindowTabs = validTabIds.filter((id) => state.tabs[id]?.windowId === firstTab.windowId);
-      const newGroupId = await chrome.tabs.group({
-        tabIds: sameWindowTabs,
-        createProperties: { windowId: firstTab.windowId },
-      });
-      internalGroupOps.add(newGroupId);
-      workspace.chromeGroupId = newGroupId;
+      const token = markInternalGroupingTabs(sameWindowTabs, workspace.id);
+      internalGroupCreateDepth += 1;
+      let newGroupId: number;
+      try {
+        newGroupId = await chrome.tabs.group({
+          tabIds: sameWindowTabs,
+          createProperties: { windowId: firstTab.windowId },
+        });
+        internalGroupOps.add(newGroupId);
+        workspace.chromeGroupId = newGroupId;
+      } catch (err) {
+        clearInternalGroupingTabs(sameWindowTabs, token, 0);
+        throw err;
+      } finally {
+        internalGroupCreateDepth = Math.max(0, internalGroupCreateDepth - 1);
+      }
       try {
         await chrome.tabGroups.update(newGroupId, {
           title: workspace.name,
@@ -347,6 +515,7 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
         });
       } finally {
         setTimeout(() => internalGroupOps.delete(newGroupId), 400);
+        clearInternalGroupingTabs(sameWindowTabs, token, 400);
       }
     }
   } catch {
@@ -355,6 +524,7 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
 }
 
 async function ungroupChromeTab(tabId: number): Promise<void> {
+  internalGroupingTabs.delete(tabId);
   try {
     await chrome.tabs.ungroup(tabId);
   } catch {
@@ -372,6 +542,8 @@ function clearDomTagRetry(tabId: number): void {
   }
 }
 
+const DOM_TAG_RETRY_DELAYS = [800, 1500, 2500, 4000];
+
 async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
   clearDomTagRetry(tabId);
   const node = state.tabs[tabId];
@@ -380,6 +552,7 @@ async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
 
   const candidates = getCandidateDomRules(node.url, node.title, state.settings.tagRules);
   if (candidates.length === 0) {
+    duplicatedInheritedTags.delete(tabId);
     const fallback = evaluateTagRules(node.url, node.title, state.settings.tagRules);
     if (
       node.autoTag?.label !== fallback?.label ||
@@ -393,6 +566,18 @@ async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
   }
 
   const expectedUrl = node.url;
+  const scheduleRetry = () => {
+    if (retryAttempt >= DOM_TAG_RETRY_DELAYS.length) return;
+    const delay = DOM_TAG_RETRY_DELAYS[retryAttempt];
+    const timer = setTimeout(() => {
+      domTagRetryTimers.delete(tabId);
+      if (state.tabs[tabId]?.url === expectedUrl) {
+        runDomTagging(tabId, retryAttempt + 1).catch(() => {});
+      }
+    }, delay);
+    domTagRetryTimers.set(tabId, timer);
+  };
+
   try {
     let resp: { matchedIds?: string[] } | undefined;
     try {
@@ -418,6 +603,61 @@ async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
 
     const matchedSet = new Set(resp.matchedIds);
     const evaluated = evaluateTagRules(latest.url, latest.title, state.settings.tagRules, matchedSet);
+
+    if (resp.matchedIds.length > 0) {
+      duplicatedInheritedTags.delete(tabId);
+      if (
+        latest.autoTag?.label !== evaluated?.label ||
+        latest.autoTag?.tone !== evaluated?.tone ||
+        latest.autoTag?.ruleId !== evaluated?.ruleId
+      ) {
+        latest.autoTag = evaluated;
+        persistAndBroadcast();
+      }
+      return;
+    }
+
+    const hasCandidateDomTag = Boolean(
+      latest.autoTag?.ruleId && candidates.some((c) => c.id === latest.autoTag!.ruleId)
+    );
+    const inherited = duplicatedInheritedTags.get(tabId);
+    const keepInheritedDomTag = Boolean(
+      inherited &&
+        inherited.url === latest.url &&
+        inherited.tag.ruleId &&
+        candidates.some((c) => c.id === inherited.tag.ruleId)
+    );
+
+    // SPA pages (e.g. ONES detail dialog) may still be fetching/mounting DOM fields.
+    // Do not downgrade an existing/inherited candidate DOM tag while retries remain,
+    // and preserve a duplicated tab's inherited DOM tag if the same URL hasn't mounted the dialog.
+    if (retryAttempt < DOM_TAG_RETRY_DELAYS.length) {
+      if (!hasCandidateDomTag && !keepInheritedDomTag) {
+        if (
+          latest.autoTag?.label !== evaluated?.label ||
+          latest.autoTag?.tone !== evaluated?.tone ||
+          latest.autoTag?.ruleId !== evaluated?.ruleId
+        ) {
+          latest.autoTag = evaluated;
+          persistAndBroadcast();
+        }
+      }
+      scheduleRetry();
+      return;
+    }
+
+    if (keepInheritedDomTag && inherited) {
+      if (
+        latest.autoTag?.label !== inherited.tag.label ||
+        latest.autoTag?.tone !== inherited.tag.tone ||
+        latest.autoTag?.ruleId !== inherited.tag.ruleId
+      ) {
+        latest.autoTag = { ...inherited.tag };
+        persistAndBroadcast();
+      }
+      return;
+    }
+
     if (
       latest.autoTag?.label !== evaluated?.label ||
       latest.autoTag?.tone !== evaluated?.tone ||
@@ -425,24 +665,10 @@ async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
     ) {
       latest.autoTag = evaluated;
       persistAndBroadcast();
-      if (latest.workspaceId === null && state.settings.smartGroupEnabled) {
-        await trySmartGroupUngrouped();
-      }
-    }
-
-    // SPA pages (e.g. ONES detail dialog) may still be fetching/mounting DOM fields
-    if (resp.matchedIds.length === 0 && retryAttempt < 2) {
-      const delay = retryAttempt === 0 ? 800 : 1800;
-      const timer = setTimeout(() => {
-        domTagRetryTimers.delete(tabId);
-        if (state.tabs[tabId]?.url === expectedUrl) {
-          runDomTagging(tabId, retryAttempt + 1).catch(() => {});
-        }
-      }, delay);
-      domTagRetryTimers.set(tabId, timer);
     }
   } catch {
     // Content script may not be injected on restricted pages or still loading
+    scheduleRetry();
   }
 }
 
@@ -739,9 +965,87 @@ async function ensureInitialized(): Promise<void> {
       state = await loadAppState();
       await syncWithBrowser();
       await chrome.alarms.create(ALARM_TODO_CHECK, { periodInMinutes: 1 });
+      rearmAllPomodoroAlarms();
+      await checkPomodoroTimers();
     })();
   }
   await initPromise;
+}
+
+async function checkPomodoroTimers(): Promise<void> {
+  const now = Date.now();
+  let changed = false;
+
+  for (const widget of state.widgets) {
+    if (widget.type !== 'pomodoro') continue;
+    const normalizedRuntime = normalizeTodayCount(widget.runtime, now);
+    if (normalizedRuntime !== widget.runtime) {
+      widget.runtime = normalizedRuntime;
+      changed = true;
+    }
+
+    if (widget.runtime.status !== 'running' || !widget.runtime.endAt) continue;
+    if (widget.runtime.endAt > now + 400) continue;
+
+    const finishedPhase = widget.runtime.phase;
+    let completedToday = widget.runtime.completedToday;
+    let cycleCount = widget.runtime.cycleCount;
+    let nextPhase: PomodoroPhase;
+
+    if (finishedPhase === 'focus') {
+      completedToday += 1;
+      cycleCount += 1;
+      if (cycleCount >= widget.config.longBreakInterval) {
+        nextPhase = 'longBreak';
+        cycleCount = 0;
+      } else {
+        nextPhase = 'shortBreak';
+      }
+    } else {
+      nextPhase = 'focus';
+    }
+
+    const nextDurationMs = getPhaseDurationMs(widget.config, nextPhase);
+    const shouldAutoStart = widget.config.autoStartNext;
+    widget.runtime = {
+      ...widget.runtime,
+      phase: nextPhase,
+      status: shouldAutoStart ? 'running' : 'idle',
+      remainingMs: nextDurationMs,
+      endAt: shouldAutoStart ? now + nextDurationMs : null,
+      completedToday,
+      cycleCount,
+    };
+    widget.updatedAt = now;
+    schedulePomodoroAlarm(widget);
+    changed = true;
+
+    const nextLabel = POMODORO_PHASE_LABELS[nextPhase];
+    const nextMins = Math.round(nextDurationMs / 60_000);
+    const message =
+      finishedPhase === 'focus'
+        ? `专注完成（今日第 ${completedToday} 个），准备进入${nextLabel}（${nextMins} 分钟）`
+        : `${POMODORO_PHASE_LABELS[finishedPhase]}结束，准备开始下一轮专注（${nextMins} 分钟）`;
+
+    chrome.notifications.create(`pomodoro_${widget.id}_${now}`, {
+      type: 'basic',
+      iconUrl: 'icons/icon-128.png',
+      title: `番茄时钟 · ${widget.name}`,
+      message,
+      priority: 1,
+    });
+
+    broadcast({
+      type: 'POMODORO_FINISHED',
+      widgetId: widget.id,
+      widgetName: widget.name,
+      finishedPhase,
+      nextPhase,
+      soundEnabled: widget.config.soundEnabled,
+    });
+  }
+
+  if (changed) persistAndBroadcast(true);
 }
 
 async function checkTodoReminders(): Promise<void> {
@@ -789,6 +1093,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_TODO_PREFIX)) {
     checkTodoReminders().catch(() => {});
   }
+  if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_POMODORO_PREFIX)) {
+    ensureInitialized()
+      .then(() => checkPomodoroTimers())
+      .catch(() => {});
+  }
 });
 
 // ==================== Chrome Tabs Listeners ====================
@@ -812,8 +1121,17 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 
   if (pendingDuplicateContext) {
     markTabSkipDedup(tab.id);
-    const { workspaceId, parentTabId } = pendingDuplicateContext;
+    const { workspaceId, parentTabId, sourceUrl, manualTag, autoTag } = pendingDuplicateContext;
     const node = tabFromChrome(tab, undefined, workspaceId, parentTabId, false);
+    applyDuplicatedTagInheritance(tab.id, node, sourceUrl, manualTag, autoTag);
+    state.tabs[tab.id] = node;
+    persistAndBroadcast();
+    return;
+  }
+
+  if (pendingWorkspaceTabContext) {
+    const { workspaceId } = pendingWorkspaceTabContext;
+    const node = tabFromChrome(tab, undefined, workspaceId, null, workspaceId === null);
     state.tabs[tab.id] = node;
     persistAndBroadcast();
     return;
@@ -867,10 +1185,6 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   }
 
   persistAndBroadcast();
-
-  if (node.workspaceId === null && state.settings.smartGroupEnabled) {
-    await trySmartGroupUngrouped();
-  }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -883,24 +1197,35 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   let workspaceId = prev?.workspaceId ?? null;
   let parentTabId = prev?.parentTabId ?? null;
 
-  if ('groupId' in changeInfo || (tab.groupId !== undefined && prev)) {
-    const wsFromGroup =
-      tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE
-        ? findWorkspaceByChromeGroup(tab.groupId)?.id ?? null
-        : null;
-    if (wsFromGroup !== workspaceId) {
-      workspaceId = wsFromGroup;
-      if (parentTabId !== null && state.tabs[parentTabId]?.workspaceId !== workspaceId) {
-        parentTabId = null;
+  if ('groupId' in changeInfo) {
+    const pendingGrouping = internalGroupingTabs.get(tabId);
+    if (pendingGrouping) {
+      workspaceId = pendingGrouping.workspaceId;
+    } else {
+      const wsFromGroup =
+        tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE
+          ? findWorkspaceByChromeGroup(tab.groupId)?.id ?? null
+          : null;
+      if (wsFromGroup !== workspaceId) {
+        workspaceId = wsFromGroup;
+        if (parentTabId !== null && state.tabs[parentTabId]?.workspaceId !== workspaceId) {
+          parentTabId = null;
+        }
       }
     }
   }
 
   const next = tabFromChrome(tab, prev, workspaceId, parentTabId);
   if (urlChanged) {
-    next.autoTag = isTrackableUrl(next.url)
-      ? evaluateTagRules(next.url, next.title, state.settings.tagRules)
-      : null;
+    const inherited = duplicatedInheritedTags.get(tabId);
+    if (inherited && next.url === inherited.url) {
+      next.autoTag = { ...inherited.tag };
+    } else {
+      duplicatedInheritedTags.delete(tabId);
+      next.autoTag = isTrackableUrl(next.url)
+        ? evaluateTagRules(next.url, next.title, state.settings.tagRules)
+        : null;
+    }
   }
   state.tabs[tabId] = next;
 
@@ -913,15 +1238,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
   if (changeInfo.status === 'complete' || urlChanged) {
     await runDomTagging(tabId);
-    if (state.tabs[tabId]?.workspaceId === null && state.settings.smartGroupEnabled) {
-      await trySmartGroupUngrouped();
-    }
   }
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await ensureInitialized();
   clearDomTagRetry(tabId);
+  duplicatedInheritedTags.delete(tabId);
   const removed = state.tabs[tabId];
   if (!removed) return;
 
@@ -987,7 +1310,7 @@ chrome.tabs.onMoved.addListener(async (tabId, { toIndex }) => {
 
 chrome.tabGroups.onCreated.addListener(async (group) => {
   await ensureInitialized();
-  if (internalGroupOps.has(group.id)) return;
+  if (internalGroupCreateDepth > 0 || internalGroupOps.has(group.id)) return;
   if (findWorkspaceByChromeGroup(group.id)) return;
 
   const ws = createWorkspaceObject(
@@ -1028,11 +1351,13 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 
   switch (msg.type) {
     case 'GET_STATE':
+      await checkPomodoroTimers();
       return { ok: true, state };
 
     case 'CREATE_WORKSPACE': {
       const ws = createWorkspaceObject(msg.name || `工作区 ${state.workspaces.length + 1}`, msg.color);
       state.workspaces.unshift(ws);
+      state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
       persistAndBroadcast(true);
       return { ok: true, workspace: ws };
     }
@@ -1061,19 +1386,274 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 
     case 'REORDER_WORKSPACE': {
       if (msg.workspaceId === msg.targetWorkspaceId) return { ok: false };
-      const fromIdx = state.workspaces.findIndex((w) => w.id === msg.workspaceId);
-      const targetExists = state.workspaces.some((w) => w.id === msg.targetWorkspaceId);
+      const order = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
+      const fromIdx = order.findIndex((r) => r.kind === 'workspace' && r.id === msg.workspaceId);
+      const targetExists = order.some((r) => r.kind === 'workspace' && r.id === msg.targetWorkspaceId);
       if (fromIdx === -1 || !targetExists) return { ok: false };
-      const [moved] = state.workspaces.splice(fromIdx, 1);
-      const targetIdx = state.workspaces.findIndex((w) => w.id === msg.targetWorkspaceId);
+      const [moved] = order.splice(fromIdx, 1);
+      const targetIdx = order.findIndex((r) => r.kind === 'workspace' && r.id === msg.targetWorkspaceId);
+      if (targetIdx === -1) return { ok: false };
+      const insertIdx = msg.position === 'before' ? targetIdx : targetIdx + 1;
+      order.splice(insertIdx, 0, moved);
+      state.panelOrder = order;
+      syncWorkspaceArrayOrderFromPanelOrder();
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'REORDER_PANEL_ITEM': {
+      if (isSamePanelItem(msg.item, msg.target)) return { ok: false };
+      const order = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
+      const fromIdx = order.findIndex((r) => isSamePanelItem(r, msg.item));
+      const targetExists = order.some((r) => isSamePanelItem(r, msg.target));
+      if (fromIdx === -1 || !targetExists) return { ok: false };
+      const [moved] = order.splice(fromIdx, 1);
+      const targetIdx = order.findIndex((r) => isSamePanelItem(r, msg.target));
+      if (targetIdx === -1) return { ok: false };
+      const insertIdx = msg.position === 'before' ? targetIdx : targetIdx + 1;
+      order.splice(insertIdx, 0, moved);
+      state.panelOrder = order;
+      syncWorkspaceArrayOrderFromPanelOrder();
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'CREATE_WIDGET': {
+      const widget = createWidgetObject(msg.widgetType, msg.name, msg.color);
+      state.widgets.unshift(widget);
+      state.panelOrder.unshift({ kind: 'widget', id: widget.id });
+      persistAndBroadcast(true);
+      return { ok: true, widget };
+    }
+
+    case 'UPDATE_WIDGET': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget) return { ok: false };
+      if (typeof msg.patch.name === 'string') {
+        const trimmed = msg.patch.name.trim();
+        if (trimmed) widget.name = trimmed;
+      }
+      if (msg.patch.color) {
+        widget.color = msg.patch.color;
+      }
+      if (msg.patch.config && widget.type === 'pomodoro') {
+        widget.config = sanitizePomodoroConfig({
+          ...widget.config,
+          ...(msg.patch.config as Partial<PomodoroConfig>),
+        });
+        if (widget.runtime.status === 'idle') {
+          widget.runtime.remainingMs = getPhaseDurationMs(widget.config, widget.runtime.phase);
+        }
+      } else if (msg.patch.config && widget.type === 'quickLinks') {
+        widget.config = sanitizeQuickLinksConfig({
+          ...widget.config,
+          ...(msg.patch.config as Partial<QuickLinksConfig>),
+        });
+      }
+      widget.updatedAt = Date.now();
+      persistAndBroadcast(true);
+      return { ok: true, widget };
+    }
+
+    case 'DELETE_WIDGET': {
+      const idx = state.widgets.findIndex((w) => w.id === msg.widgetId);
+      if (idx === -1) return { ok: false };
+      chrome.alarms.clear(pomodoroAlarmName(msg.widgetId)).catch(() => {});
+      state.widgets.splice(idx, 1);
+      state.panelOrder = state.panelOrder.filter(
+        (ref) => !(ref.kind === 'widget' && ref.id === msg.widgetId)
+      );
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'QUICK_LINK_ADD': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'quickLinks') return { ok: false };
+      const normalizedUrl = normalizeQuickLinkUrl(msg.link.url);
+      if (!normalizedUrl) return { ok: false, error: 'invalid_url' };
+
+      const targetKey = getCanonicalUrlKey(normalizedUrl, true);
+      const exists = widget.links.some(
+        (item) => getCanonicalUrlKey(item.url, true) === targetKey
+      );
+      if (exists) {
+        return { ok: false, duplicate: true };
+      }
+
+      const now = Date.now();
+      const newItem: QuickLinkItem = {
+        id: uid('ql'),
+        title: deriveQuickLinkTitle(normalizedUrl, msg.link.title),
+        url: normalizedUrl,
+        favIconUrl: msg.link.favIconUrl?.trim() || undefined,
+        customIcon: msg.link.customIcon?.trim() || undefined,
+        createdAt: now,
+      };
+      widget.links.push(newItem);
+      widget.updatedAt = now;
+      persistAndBroadcast(true);
+      return { ok: true, link: newItem };
+    }
+
+    case 'QUICK_LINK_UPDATE': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'quickLinks') return { ok: false };
+      const item = widget.links.find((l) => l.id === msg.linkId);
+      if (!item) return { ok: false };
+
+      let nextUrl = item.url;
+      if (typeof msg.patch.url === 'string') {
+        const normalizedUrl = normalizeQuickLinkUrl(msg.patch.url);
+        if (!normalizedUrl) return { ok: false, error: 'invalid_url' };
+        const targetKey = getCanonicalUrlKey(normalizedUrl, true);
+        const dup = widget.links.some(
+          (other) => other.id !== item.id && getCanonicalUrlKey(other.url, true) === targetKey
+        );
+        if (dup) return { ok: false, duplicate: true };
+        nextUrl = normalizedUrl;
+      }
+
+      item.url = nextUrl;
+      if (typeof msg.patch.title === 'string') {
+        item.title = deriveQuickLinkTitle(nextUrl, msg.patch.title);
+      }
+      if ('favIconUrl' in msg.patch) {
+        item.favIconUrl = msg.patch.favIconUrl?.trim() || undefined;
+      }
+      if ('customIcon' in msg.patch) {
+        item.customIcon = msg.patch.customIcon?.trim() || undefined;
+      }
+      widget.updatedAt = Date.now();
+      persistAndBroadcast(true);
+      return { ok: true, link: item };
+    }
+
+    case 'QUICK_LINK_DELETE': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'quickLinks') return { ok: false };
+      const idx = widget.links.findIndex((l) => l.id === msg.linkId);
+      if (idx === -1) return { ok: false };
+      widget.links.splice(idx, 1);
+      widget.updatedAt = Date.now();
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'QUICK_LINK_REORDER': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'quickLinks') return { ok: false };
+      if (msg.linkId === msg.targetLinkId) return { ok: true };
+      const srcIdx = widget.links.findIndex((l) => l.id === msg.linkId);
+      if (srcIdx === -1) return { ok: false };
+      const [moved] = widget.links.splice(srcIdx, 1);
+      const targetIdx = widget.links.findIndex((l) => l.id === msg.targetLinkId);
       if (targetIdx === -1) {
-        state.workspaces.splice(fromIdx, 0, moved);
+        widget.links.splice(srcIdx, 0, moved);
         return { ok: false };
       }
       const insertIdx = msg.position === 'before' ? targetIdx : targetIdx + 1;
-      state.workspaces.splice(insertIdx, 0, moved);
+      widget.links.splice(insertIdx, 0, moved);
+      widget.updatedAt = Date.now();
       persistAndBroadcast(true);
       return { ok: true };
+    }
+
+    case 'QUICK_LINK_IMPORT': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'quickLinks') return { ok: false, added: 0, skipped: 0 };
+      const existingKeys = new Set(
+        widget.links.map((item) => getCanonicalUrlKey(item.url, true))
+      );
+      const now = Date.now();
+      let added = 0;
+      let skipped = 0;
+
+      for (const raw of msg.links) {
+        if (!raw || typeof raw.url !== 'string') {
+          skipped++;
+          continue;
+        }
+        const normalizedUrl = normalizeQuickLinkUrl(raw.url);
+        if (!normalizedUrl) {
+          skipped++;
+          continue;
+        }
+        const key = getCanonicalUrlKey(normalizedUrl, true);
+        if (existingKeys.has(key)) {
+          skipped++;
+          continue;
+        }
+        existingKeys.add(key);
+        widget.links.push({
+          id: uid('ql'),
+          title: deriveQuickLinkTitle(normalizedUrl, raw.title),
+          url: normalizedUrl,
+          favIconUrl: raw.favIconUrl?.trim() || undefined,
+          customIcon: raw.customIcon?.trim() || undefined,
+          createdAt: now,
+        });
+        added++;
+      }
+
+      if (added > 0) {
+        widget.updatedAt = now;
+        persistAndBroadcast(true);
+      }
+      return { ok: true, added, skipped };
+    }
+
+    case 'OPEN_QUICK_LINK': {
+      const normalizedUrl = normalizeQuickLinkUrl(msg.url);
+      if (!normalizedUrl) return { ok: false };
+      await chrome.tabs.create({
+        url: normalizedUrl,
+        active: msg.active !== false,
+      });
+      return { ok: true };
+    }
+
+    case 'POMODORO_ACTION': {
+      const widget = findWidgetById(msg.widgetId);
+      if (!widget || widget.type !== 'pomodoro') return { ok: false };
+      const now = Date.now();
+      widget.runtime = normalizeTodayCount(widget.runtime, now);
+
+      if (msg.action === 'start') {
+        if (widget.runtime.status !== 'running') {
+          const baseRemaining =
+            widget.runtime.remainingMs > 0
+              ? widget.runtime.remainingMs
+              : getPhaseDurationMs(widget.config, widget.runtime.phase);
+          widget.runtime.status = 'running';
+          widget.runtime.remainingMs = baseRemaining;
+          widget.runtime.endAt = now + baseRemaining;
+          schedulePomodoroAlarm(widget);
+        }
+      } else if (msg.action === 'pause') {
+        if (widget.runtime.status === 'running') {
+          const left = widget.runtime.endAt ? Math.max(0, widget.runtime.endAt - now) : widget.runtime.remainingMs;
+          widget.runtime.status = 'paused';
+          widget.runtime.remainingMs = left;
+          widget.runtime.endAt = null;
+          schedulePomodoroAlarm(widget);
+        }
+      } else if (msg.action === 'reset') {
+        widget.runtime.status = 'idle';
+        widget.runtime.endAt = null;
+        widget.runtime.remainingMs = getPhaseDurationMs(widget.config, widget.runtime.phase);
+        schedulePomodoroAlarm(widget);
+      } else if (msg.action === 'switchPhase' && msg.phase) {
+        widget.runtime.phase = msg.phase;
+        widget.runtime.status = 'idle';
+        widget.runtime.endAt = null;
+        widget.runtime.remainingMs = getPhaseDurationMs(widget.config, msg.phase);
+        schedulePomodoroAlarm(widget);
+      }
+
+      widget.updatedAt = now;
+      persistAndBroadcast(true);
+      return { ok: true, widget };
     }
 
     case 'SET_ALL_WORKSPACES_COLLAPSED': {
@@ -1201,6 +1781,7 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       const ws = createWorkspaceObject(arc.name, arc.color);
       ws.todos = arc.todos.map((td) => ({ ...td }));
       state.workspaces.unshift(ws);
+      state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
 
       const snapToTabId = new Map<string, number>();
       const createdTabIds: number[] = [];
@@ -1346,6 +1927,79 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
+    case 'CREATE_WORKSPACE_TAB': {
+      const ws = msg.workspaceId ? findWorkspaceById(msg.workspaceId) : undefined;
+      if (msg.workspaceId && !ws) return { ok: false };
+
+      let targetWindowId: number | undefined;
+      let targetIndex: number | undefined;
+
+      if (ws) {
+        const wsTabs = getWorkspaceTabs(ws.id);
+        if (wsTabs.length > 0) {
+          const focusedWin = await chrome.windows
+            .getLastFocused({ windowTypes: ['normal'] })
+            .catch(() => undefined);
+          const tabsInFocused =
+            focusedWin?.id !== undefined
+              ? wsTabs.filter((t) => t.windowId === focusedWin.id)
+              : [];
+          const chosenTabs = tabsInFocused.length > 0 ? tabsInFocused : wsTabs;
+          targetWindowId = chosenTabs[0].windowId;
+          const sameWinTabs = wsTabs.filter((t) => t.windowId === targetWindowId);
+          targetIndex = Math.max(...sameWinTabs.map((t) => t.order)) + 1;
+        }
+      }
+
+      if (targetWindowId === undefined) {
+        const focusedWin = await chrome.windows
+          .getLastFocused({ windowTypes: ['normal'] })
+          .catch(() => chrome.windows.getLastFocused().catch(() => undefined));
+        targetWindowId = focusedWin?.id;
+      }
+
+      pendingWorkspaceTabContext = { workspaceId: msg.workspaceId };
+      try {
+        const createProps: chrome.tabs.CreateProperties = { active: true };
+        if (targetWindowId !== undefined) createProps.windowId = targetWindowId;
+        if (targetIndex !== undefined) createProps.index = targetIndex;
+
+        const created = await chrome.tabs.create(createProps);
+        if (created.id === undefined) return { ok: false };
+
+        const node = tabFromChrome(
+          created,
+          state.tabs[created.id],
+          msg.workspaceId,
+          null,
+          msg.workspaceId === null
+        );
+        state.tabs[created.id] = node;
+
+        if (ws) {
+          ws.collapsed = false;
+          ws.activeTab = 'tree';
+          ws.updatedAt = Date.now();
+          appendTabToRootOrder(ws, created.id);
+          await syncTabsToChromeGroup(ws, [created.id]);
+        } else if (created.groupId !== undefined && created.groupId !== TAB_GROUP_NONE) {
+          await ungroupChromeTab(created.id);
+        }
+
+        if (created.windowId !== undefined) {
+          lastActiveWorkspaceByWindow.set(created.windowId, msg.workspaceId);
+          await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+        }
+
+        persistAndBroadcast(true);
+        return { ok: true, tabId: created.id };
+      } catch {
+        return { ok: false };
+      } finally {
+        pendingWorkspaceTabContext = null;
+      }
+    }
+
     case 'CREATE_CHILD_TAB': {
       const parent = state.tabs[msg.parentTabId];
       if (!parent) return { ok: false };
@@ -1376,8 +2030,11 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 
       pendingDuplicateContext = {
         sourceTabId: source.tabId,
+        sourceUrl: source.url,
         workspaceId: source.workspaceId,
         parentTabId: source.parentTabId,
+        manualTag: source.manualTag ? { ...source.manualTag } : null,
+        autoTag: source.autoTag ? { ...source.autoTag } : null,
       };
       try {
         const duplicated = await chrome.tabs.duplicate(msg.tabId);
@@ -1391,11 +2048,13 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
           source.parentTabId,
           false
         );
-        if (source.manualTag) {
-          node.manualTag = { ...source.manualTag };
-        } else if (source.autoTag && node.url === source.url) {
-          node.autoTag = { ...source.autoTag };
-        }
+        applyDuplicatedTagInheritance(
+          duplicated.id,
+          node,
+          source.url,
+          source.manualTag,
+          source.autoTag
+        );
         state.tabs[duplicated.id] = node;
 
         if (source.parentTabId !== null) {
@@ -1449,6 +2108,7 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
     case 'SET_TAB_TAG': {
       const node = state.tabs[msg.tabId];
       if (!node) return { ok: false };
+      duplicatedInheritedTags.delete(msg.tabId);
       node.manualTag = msg.tag;
       persistAndBroadcast(true);
       return { ok: true };
@@ -1848,6 +2508,24 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
           }
         }
       }
+      if (Array.isArray(incoming.widgets)) {
+        const existingWidgetIds = new Set(state.widgets.map((w) => w.id));
+        for (const rawWidget of incoming.widgets) {
+          const sanitized = sanitizeWidget(rawWidget, { resetRunning: true });
+          if (sanitized && !existingWidgetIds.has(sanitized.id)) {
+            state.widgets.push(sanitized);
+            existingWidgetIds.add(sanitized.id);
+          }
+        }
+      }
+      if (Array.isArray(incoming.panelOrder)) {
+        state.panelOrder = normalizePanelOrder(
+          [...incoming.panelOrder, ...state.panelOrder],
+          state.workspaces,
+          state.widgets
+        );
+        syncWorkspaceArrayOrderFromPanelOrder();
+      }
       persistAndBroadcast(true);
       return { ok: true };
     }
@@ -1864,6 +2542,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const tabId = sender.tab!.id!;
         const node = state.tabs[tabId];
         if (node && typeof message.url === 'string' && message.url && node.url !== message.url) {
+          duplicatedInheritedTags.delete(tabId);
           node.url = message.url;
           if (!node.manualTag) {
             node.autoTag = isTrackableUrl(node.url)

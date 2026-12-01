@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   MoreHorizontal,
   Pencil,
+  Plus,
   SeparatorHorizontal,
   Sparkles,
   Trash2,
@@ -13,9 +14,11 @@ import {
 import { WORKSPACE_COLORS } from '../../shared/colors';
 import { sendMessage } from '../../shared/runtime';
 import { buildWorkspaceRootRows } from '../../shared/tree';
-import type { TabNode, Workspace } from '../../shared/types';
+import type { PanelItemRef, TabNode, Workspace } from '../../shared/types';
+import { isSamePanelItem } from '../../shared/widgets';
 import { TabTree } from './TabTree';
 import { TodoList } from './TodoList';
+import { PANEL_ITEM_MIME, parsePanelItem, serializePanelItem } from './WidgetCard';
 
 interface WorkspaceCardProps {
   workspace: Workspace;
@@ -25,8 +28,8 @@ interface WorkspaceCardProps {
   locatedWorkspaceId: string | null;
   draggedTabId: number | null;
   draggedDivider: { workspaceId: string; dividerId: string } | null;
-  draggedWorkspaceId: string | null;
-  workspaceDropPosition: 'before' | 'after' | null;
+  draggedPanelItem: PanelItemRef | null;
+  panelDropPosition: 'before' | 'after' | null;
   canDragWorkspace?: boolean;
   forceExpanded?: boolean;
   hideDividers?: boolean;
@@ -35,13 +38,13 @@ interface WorkspaceCardProps {
   onDragEndTab: () => void;
   onDragStartDivider: (workspaceId: string, dividerId: string) => void;
   onDragEndDivider: () => void;
-  onDragStartWorkspace: (workspaceId: string) => void;
-  onDragEndWorkspace: () => void;
-  onDragOverWorkspace: (targetWorkspaceId: string, position: 'before' | 'after') => void;
-  onDragLeaveWorkspace: (targetWorkspaceId: string) => void;
-  onDropWorkspace: (
-    sourceWorkspaceId: string,
-    targetWorkspaceId: string,
+  onDragStartPanelItem: (item: PanelItemRef) => void;
+  onDragEndPanelItem: () => void;
+  onDragOverPanelItem: (target: PanelItemRef, position: 'before' | 'after') => void;
+  onDragLeavePanelItem: (target: PanelItemRef) => void;
+  onDropPanelItem: (
+    source: PanelItemRef,
+    target: PanelItemRef,
     position: 'before' | 'after'
   ) => void;
   onShowToast: (text: string) => void;
@@ -55,8 +58,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   locatedWorkspaceId,
   draggedTabId,
   draggedDivider,
-  draggedWorkspaceId,
-  workspaceDropPosition,
+  draggedPanelItem,
+  panelDropPosition,
   canDragWorkspace = true,
   forceExpanded = false,
   hideDividers = false,
@@ -65,11 +68,11 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   onDragEndTab,
   onDragStartDivider,
   onDragEndDivider,
-  onDragStartWorkspace,
-  onDragEndWorkspace,
-  onDragOverWorkspace,
-  onDragLeaveWorkspace,
-  onDropWorkspace,
+  onDragStartPanelItem,
+  onDragEndPanelItem,
+  onDragOverPanelItem,
+  onDragLeavePanelItem,
+  onDropPanelItem,
   onShowToast,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -100,6 +103,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     hideDividers ? [] : workspace.rootOrder
   );
   const pendingTodos = workspace.todos.filter((t) => !t.completed).length;
+
+  const handleCreateTab = async () => {
+    await sendMessage({
+      type: 'CREATE_WORKSPACE_TAB',
+      workspaceId: workspace.id,
+    });
+  };
 
   const handleQuickOrganize = async () => {
     const res = await sendMessage<{
@@ -141,8 +151,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     }
   };
 
+  const selfRef: PanelItemRef = { kind: 'workspace', id: workspace.id };
   const isHeaderDraggable = canDragWorkspace && !renaming && !menuOpen;
-  const isDraggingSelf = draggedWorkspaceId === workspace.id;
+  const isDraggingSelf = isSamePanelItem(draggedPanelItem, selfRef);
 
   return (
     <section
@@ -151,22 +162,22 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         'ws-card',
         dragOverCard ? 'drag-over-card' : '',
         isDraggingSelf ? 'is-dragging-ws' : '',
-        workspaceDropPosition === 'before' ? 'ws-drop-before' : '',
-        workspaceDropPosition === 'after' ? 'ws-drop-after' : '',
+        panelDropPosition === 'before' ? 'ws-drop-before' : '',
+        panelDropPosition === 'after' ? 'ws-drop-after' : '',
         locatedWorkspaceId === workspace.id ? 'locate-pulse' : '',
       ]
         .filter(Boolean)
         .join(' ')}
       data-ws-color={workspace.color}
       onDragOver={(e) => {
-        if (draggedWorkspaceId !== null) {
+        if (draggedPanelItem !== null) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
-          if (draggedWorkspaceId !== workspace.id) {
+          if (!isDraggingSelf) {
             const rect = e.currentTarget.getBoundingClientRect();
             const pos: 'before' | 'after' =
               e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-            onDragOverWorkspace(workspace.id, pos);
+            onDragOverPanelItem(selfRef, pos);
           }
           return;
         }
@@ -176,26 +187,26 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         }
       }}
       onDragLeave={(e) => {
-        if (draggedWorkspaceId !== null) {
+        if (draggedPanelItem !== null) {
           if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node)) {
             return;
           }
-          onDragLeaveWorkspace(workspace.id);
+          onDragLeavePanelItem(selfRef);
           return;
         }
         setDragOverCard(false);
       }}
       onDrop={(e) => {
-        const droppedWsId =
-          e.dataTransfer.getData('application/x-tabspace-workspace') || draggedWorkspaceId;
-        if (droppedWsId) {
+        const sourcePanelItem =
+          parsePanelItem(e.dataTransfer.getData(PANEL_ITEM_MIME)) ?? draggedPanelItem;
+        if (sourcePanelItem) {
           e.preventDefault();
           e.stopPropagation();
           const rect = e.currentTarget.getBoundingClientRect();
           const pos: 'before' | 'after' =
-            workspaceDropPosition ??
+            panelDropPosition ??
             (e.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
-          onDropWorkspace(droppedWsId, workspace.id, pos);
+          onDropPanelItem(sourcePanelItem, selfRef, pos);
           return;
         }
         e.preventDefault();
@@ -210,6 +221,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             targetParentTabId: null,
           });
         }
+        onDragEndTab();
       }}
     >
       <div
@@ -227,11 +239,11 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
           }
           e.stopPropagation();
           e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('application/x-tabspace-workspace', workspace.id);
-          onDragStartWorkspace(workspace.id);
+          e.dataTransfer.setData(PANEL_ITEM_MIME, serializePanelItem(selfRef));
+          onDragStartPanelItem(selfRef);
         }}
         onDragEnd={() => {
-          onDragEndWorkspace();
+          onDragEndPanelItem();
         }}
       >
         <div className="ws-header-left">
@@ -278,6 +290,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         </div>
 
         <div className="ws-header-right" ref={menuRef}>
+          <button
+            className="icon-btn icon-btn-sm"
+            title="在工作区中新建标签页"
+            onClick={handleCreateTab}
+          >
+            <Plus size={14} />
+          </button>
           <button
             className="icon-btn icon-btn-sm"
             title="按域名快速整理（同域名归组并以分隔线分隔）"
@@ -394,7 +413,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   })
                 }
               >
-                <span>待办清单</span>
+                <span>待办</span>
                 {pendingTodos > 0 && <span className="ws-seg-badge">{pendingTodos}</span>}
               </button>
             </div>
@@ -419,7 +438,10 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                 <div className="ws-empty">暂无标签页，可拖入链接到此工作区</div>
               )
             ) : (
-              <TodoList workspaceId={workspace.id} todos={workspace.todos} />
+              <TodoList
+                workspaceId={workspace.id}
+                todos={workspace.todos}
+              />
             )}
           </div>
         </>

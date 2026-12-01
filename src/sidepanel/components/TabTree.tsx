@@ -205,8 +205,15 @@ export const TabTree: React.FC<TabTreeProps> = ({
           setDropTarget(null);
           if (!workspaceId) return;
           const dragged = parseDraggedItem(e);
-          if (!dragged) return;
-          if (dragged.kind === 'divider' && dragged.id === divider.id) return;
+          if (!dragged) {
+            onDragEndTab();
+            onDragEndDivider?.();
+            return;
+          }
+          if (dragged.kind === 'divider' && dragged.id === divider.id) {
+            onDragEndDivider?.();
+            return;
+          }
           sendMessage({
             type: 'REORDER_WORKSPACE_ITEM',
             workspaceId,
@@ -214,6 +221,8 @@ export const TabTree: React.FC<TabTreeProps> = ({
             target: { kind: 'divider', id: divider.id },
             position,
           });
+          onDragEndTab();
+          onDragEndDivider?.();
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
@@ -433,7 +442,11 @@ export const TabTree: React.FC<TabTreeProps> = ({
             setDropTarget(null);
 
             const dragged = parseDraggedItem(e);
-            if (!dragged) return;
+            if (!dragged) {
+              onDragEndTab();
+              onDragEndDivider?.();
+              return;
+            }
 
             if (dragged.kind === 'divider') {
               if (depth === 0 && workspaceId !== null) {
@@ -446,11 +459,15 @@ export const TabTree: React.FC<TabTreeProps> = ({
                   position,
                 });
               }
+              onDragEndDivider?.();
               return;
             }
 
             const target = computeTabDropTarget(e, item, ancestors, dragged.tabId);
-            if (!target) return;
+            if (!target) {
+              onDragEndTab();
+              return;
+            }
 
             if (target.mode === 'before' || target.mode === 'after') {
               if (target.targetDepth === 0 && workspaceId !== null) {
@@ -479,6 +496,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 targetParentTabId: target.targetParentTabId,
               });
             }
+            onDragEndTab();
           }}
           onClick={() => sendMessage({ type: 'ACTIVATE_TAB', tabId: node.tabId })}
         >

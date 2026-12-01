@@ -5,19 +5,31 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  LayoutGrid,
+  Link2,
   LocateFixed,
   Plus,
   Search,
   Settings,
   Sparkles,
+  Timer,
   X,
 } from 'lucide-react';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
 import { applyTheme } from '../shared/theme';
 import { buildTabTree } from '../shared/tree';
-import type { AppState, TabNode, Workspace } from '../shared/types';
+import type { AppState, PanelItemRef, PanelWidget, TabNode, WidgetType, Workspace } from '../shared/types';
+import {
+  getWidgetCatalogEntry,
+  isSamePanelItem,
+  normalizePanelOrder,
+  POMODORO_PHASE_LABELS,
+  WIDGET_CATALOG,
+} from '../shared/widgets';
+import { playPomodoroChime, PomodoroWidget } from './components/PomodoroWidget';
 import { QuickDropDock } from './components/QuickDropDock';
+import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
 import './sidepanel.css';
@@ -37,20 +49,22 @@ export const App: React.FC = () => {
   const [locatedWorkspaceId, setLocatedWorkspaceId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<number | null>(null);
+  const [quickDropVisible, setQuickDropVisible] = useState(false);
   const [draggedDivider, setDraggedDivider] = useState<{
     workspaceId: string;
     dividerId: string;
   } | null>(null);
-  const [draggedWorkspaceId, setDraggedWorkspaceId] = useState<string | null>(null);
-  const [workspaceDropTarget, setWorkspaceDropTarget] = useState<{
-    workspaceId: string;
+  const [draggedPanelItem, setDraggedPanelItem] = useState<PanelItemRef | null>(null);
+  const [panelDropTarget, setPanelDropTarget] = useState<{
+    item: PanelItemRef;
     position: 'before' | 'after';
   } | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const locateTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = (text: string) => {
     setToast(text);
@@ -89,6 +103,11 @@ export const App: React.FC = () => {
         applyTheme(evt.state.settings.theme);
       } else if (evt.type === 'LOCATE_TAB_EFFECT') {
         triggerLocateEffect(evt.tabId, evt.workspaceId, evt.toast);
+      } else if (evt.type === 'POMODORO_FINISHED') {
+        if (evt.soundEnabled) playPomodoroChime();
+        const finishedLabel = POMODORO_PHASE_LABELS[evt.finishedPhase];
+        const nextLabel = POMODORO_PHASE_LABELS[evt.nextPhase];
+        showToast(`${evt.widgetName}：${finishedLabel}结束，下一阶段 ${nextLabel}`);
       }
     });
   }, []);
@@ -97,30 +116,100 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen(true);
-        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  useEffect(() => {
-    if (draggedTabId === null) return;
-    const clearDrag = () => setDraggedTabId(null);
-    window.addEventListener('dragend', clearDrag);
-    return () => window.removeEventListener('dragend', clearDrag);
-  }, [draggedTabId]);
+  const startTabDrag = (tabId: number) => {
+    setDraggedTabId(tabId);
+    setQuickDropVisible(false);
+  };
+
+  const clearTabDrag = () => {
+    setDraggedTabId(null);
+    setQuickDropVisible(false);
+  };
 
   useEffect(() => {
-    if (draggedWorkspaceId === null) return;
-    const clearWsDrag = () => {
-      setDraggedWorkspaceId(null);
-      setWorkspaceDropTarget(null);
+    if (draggedTabId === null) return;
+    const sourceWorkspaceId = state?.tabs[draggedTabId]?.workspaceId ?? null;
+    const sourceContainerId = sourceWorkspaceId ? `ws-card-${sourceWorkspaceId}` : 'ungrouped-card';
+
+    const onDragOver = (e: DragEvent) => {
+      if (e.clientX === 0 && e.clientY === 0) return;
+      const sourceEl = document.getElementById(sourceContainerId);
+      if (!sourceEl) {
+        setQuickDropVisible(true);
+        return;
+      }
+      const rect = sourceEl.getBoundingClientRect();
+      const isOutside =
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom;
+      if (isOutside) {
+        setQuickDropVisible(true);
+      }
     };
-    window.addEventListener('dragend', clearWsDrag);
-    return () => window.removeEventListener('dragend', clearWsDrag);
-  }, [draggedWorkspaceId]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') clearTabDrag();
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (e.buttons === 0) clearTabDrag();
+    };
+
+    window.addEventListener('dragover', onDragOver, true);
+    window.addEventListener('dragend', clearTabDrag, true);
+    window.addEventListener('mouseup', clearTabDrag, true);
+    window.addEventListener('pointerup', clearTabDrag, true);
+    window.addEventListener('blur', clearTabDrag);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousemove', onMouseMove, true);
+    return () => {
+      window.removeEventListener('dragover', onDragOver, true);
+      window.removeEventListener('dragend', clearTabDrag, true);
+      window.removeEventListener('mouseup', clearTabDrag, true);
+      window.removeEventListener('pointerup', clearTabDrag, true);
+      window.removeEventListener('blur', clearTabDrag);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousemove', onMouseMove, true);
+    };
+  }, [draggedTabId, state]);
+
+  useEffect(() => {
+    if (draggedPanelItem === null) return;
+    const clearPanelDrag = () => {
+      setDraggedPanelItem(null);
+      setPanelDropTarget(null);
+    };
+    window.addEventListener('dragend', clearPanelDrag);
+    return () => window.removeEventListener('dragend', clearPanelDrag);
+  }, [draggedPanelItem]);
+
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAddMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [addMenuOpen]);
 
   const { tabsByWorkspace, tabCountsByWorkspace, ungroupedTabs } = useMemo(() => {
     const map = new Map<string, TabNode[]>();
@@ -149,41 +238,78 @@ export const App: React.FC = () => {
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
 
-  const filteredWorkspaces = useMemo(() => {
-    const list = state?.workspaces ?? [];
-    if (!isSearching) {
-      return list.map((ws) => ({
-        ws,
-        tabs: tabsByWorkspace.get(ws.id) ?? [],
-        totalCount: (tabsByWorkspace.get(ws.id) ?? []).length,
-        forceActiveTab: undefined as 'tree' | 'todos' | undefined,
-      }));
-    }
+  type RenderPanelItem =
+    | {
+        kind: 'workspace';
+        ws: Workspace;
+        tabs: TabNode[];
+        totalCount: number;
+        forceActiveTab?: 'tree' | 'todos';
+      }
+    | {
+        kind: 'widget';
+        widget: PanelWidget;
+      };
 
-    const result: Array<{
-      ws: Workspace;
-      tabs: TabNode[];
-      totalCount: number;
-      forceActiveTab?: 'tree' | 'todos';
-    }> = [];
+  const panelItems = useMemo<RenderPanelItem[]>(() => {
+    if (!state) return [];
+    const wsById = new Map(state.workspaces.map((ws) => [ws.id, ws]));
+    const widgetById = new Map((state.widgets ?? []).map((w) => [w.id, w]));
+    const order = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets ?? []);
 
-    for (const ws of list) {
-      const allWsTabs = tabsByWorkspace.get(ws.id) ?? [];
-      const nameMatched = ws.name.toLowerCase().includes(normalizedQuery);
-      const matchedTabs = nameMatched
-        ? allWsTabs
-        : allWsTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
-      const todoMatched = ws.todos.some((td) =>
-        td.title.toLowerCase().includes(normalizedQuery)
-      );
-
-      if (nameMatched || matchedTabs.length > 0 || todoMatched) {
-        result.push({
-          ws,
-          tabs: matchedTabs,
-          totalCount: allWsTabs.length,
-          forceActiveTab: matchedTabs.length === 0 && todoMatched ? 'todos' : 'tree',
-        });
+    const result: RenderPanelItem[] = [];
+    for (const ref of order) {
+      if (ref.kind === 'workspace') {
+        const ws = wsById.get(ref.id);
+        if (!ws) continue;
+        const allWsTabs = tabsByWorkspace.get(ws.id) ?? [];
+        if (!isSearching) {
+          result.push({
+            kind: 'workspace',
+            ws,
+            tabs: allWsTabs,
+            totalCount: allWsTabs.length,
+          });
+        } else {
+          const nameMatched = ws.name.toLowerCase().includes(normalizedQuery);
+          const matchedTabs = nameMatched
+            ? allWsTabs
+            : allWsTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
+          const todoMatched = ws.todos.some((td) =>
+            td.title.toLowerCase().includes(normalizedQuery)
+          );
+          if (nameMatched || matchedTabs.length > 0 || todoMatched) {
+            result.push({
+              kind: 'workspace',
+              ws,
+              tabs: matchedTabs,
+              totalCount: allWsTabs.length,
+              forceActiveTab: matchedTabs.length === 0 && todoMatched ? 'todos' : 'tree',
+            });
+          }
+        }
+      } else {
+        const widget = widgetById.get(ref.id);
+        if (!widget) continue;
+        if (!isSearching) {
+          result.push({ kind: 'widget', widget });
+        } else {
+          const catalog = getWidgetCatalogEntry(widget.type);
+          const linkMatched =
+            widget.type === 'quickLinks' &&
+            widget.links.some(
+              (l) =>
+                l.title.toLowerCase().includes(normalizedQuery) ||
+                l.url.toLowerCase().includes(normalizedQuery)
+            );
+          const matched =
+            widget.name.toLowerCase().includes(normalizedQuery) ||
+            catalog.label.toLowerCase().includes(normalizedQuery) ||
+            linkMatched;
+          if (matched) {
+            result.push({ kind: 'widget', widget });
+          }
+        }
       }
     }
     return result;
@@ -205,16 +331,6 @@ export const App: React.FC = () => {
     return anyWsExpanded || ungroupedExpanded;
   }, [state, ungroupedTabs.length, ungroupedCollapsed]);
 
-  const toggleSearch = () => {
-    if (searchOpen) {
-      setSearchOpen(false);
-      setSearchQuery('');
-    } else {
-      setSearchOpen(true);
-      window.setTimeout(() => searchInputRef.current?.focus(), 0);
-    }
-  };
-
   const handleToggleCollapseAll = async () => {
     const nextCollapsed = hasExpandedSections;
     setUngroupedCollapsed(nextCollapsed);
@@ -226,9 +342,11 @@ export const App: React.FC = () => {
 
   const handleSearchEnter = () => {
     if (!isSearching) return;
-    const firstTab =
-      filteredWorkspaces.find((item) => item.tabs.length > 0)?.tabs[0] ??
-      filteredUngroupedTabs[0];
+    const firstWorkspace = panelItems.find(
+      (item): item is Extract<RenderPanelItem, { kind: 'workspace' }> =>
+        item.kind === 'workspace' && item.tabs.length > 0
+    );
+    const firstTab = firstWorkspace?.tabs[0] ?? filteredUngroupedTabs[0];
     if (firstTab) {
       sendMessage({ type: 'ACTIVATE_TAB', tabId: firstTab.tabId });
     }
@@ -298,41 +416,73 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDropWorkspace = async (
-    sourceWorkspaceId: string,
-    targetWorkspaceId: string,
+  const handleDropPanelItem = async (
+    source: PanelItemRef,
+    target: PanelItemRef,
     position: 'before' | 'after'
   ) => {
-    setDraggedWorkspaceId(null);
-    setWorkspaceDropTarget(null);
-    if (!sourceWorkspaceId || !targetWorkspaceId || sourceWorkspaceId === targetWorkspaceId) {
+    setDraggedPanelItem(null);
+    setPanelDropTarget(null);
+    if (isSamePanelItem(source, target)) {
       return;
     }
     await sendMessage({
-      type: 'REORDER_WORKSPACE',
-      workspaceId: sourceWorkspaceId,
-      targetWorkspaceId,
+      type: 'REORDER_PANEL_ITEM',
+      item: source,
+      target,
       position,
     });
+  };
+
+  const handleCreateWorkspace = async () => {
+    setAddMenuOpen(false);
+    await sendMessage({ type: 'CREATE_WORKSPACE' });
+  };
+
+  const handleCreateWidget = async (widgetType: WidgetType) => {
+    setAddMenuOpen(false);
+    await sendMessage({ type: 'CREATE_WIDGET', widgetType });
   };
 
   return (
     <div className="sp-shell">
       <header className="sp-header">
         <div className="sp-header-row">
-          <div className="sp-brand">
-            <span className="sp-brand-dot" />
-            <span>TabSpace</span>
+          <div className="sp-search-bar" title="搜索标签页、链接、标签或工作区 (⌘K)">
+            <Search size={13} className="sp-search-icon" />
+            <input
+              ref={searchInputRef}
+              className="sp-search-input"
+              placeholder="搜索…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchQuery) {
+                    setSearchQuery('');
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                } else if (e.key === 'Enter') {
+                  handleSearchEnter();
+                }
+              }}
+            />
+            {searchQuery && (
+              <button
+                className="sp-search-clear"
+                title="清空搜索"
+                onClick={() => {
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
 
           <div className="sp-actions">
-            <button
-              className={`icon-btn ${searchOpen ? 'is-active' : ''}`}
-              title="搜索标签页与工作区 (⌘K)"
-              onClick={toggleSearch}
-            >
-              <Search size={15} />
-            </button>
             <button
               className="icon-btn"
               title={hasExpandedSections ? '全部折叠工作区' : '全部展开工作区'}
@@ -347,13 +497,35 @@ export const App: React.FC = () => {
             >
               <LocateFixed size={15} />
             </button>
-            <button
-              className="icon-btn"
-              title="新建工作区"
-              onClick={() => sendMessage({ type: 'CREATE_WORKSPACE' })}
-            >
-              <Plus size={16} />
-            </button>
+            <div className="sp-add-wrap" ref={addMenuRef}>
+              <button
+                className={`icon-btn ${addMenuOpen ? 'is-active' : ''}`}
+                title="新建工作区或小组件"
+                onClick={() => setAddMenuOpen((v) => !v)}
+              >
+                <Plus size={16} />
+              </button>
+              {addMenuOpen && (
+                <div className="popover-menu sp-add-menu">
+                  <button className="popover-item" onClick={handleCreateWorkspace}>
+                    <LayoutGrid size={13} />
+                    <span>新建工作区</span>
+                  </button>
+                  <div className="popover-divider" />
+                  <div className="popover-section-label">小组件</div>
+                  {WIDGET_CATALOG.map((item) => (
+                    <button
+                      key={item.type}
+                      className="popover-item"
+                      onClick={() => handleCreateWidget(item.type)}
+                    >
+                      {item.type === 'quickLinks' ? <Link2 size={13} /> : <Timer size={13} />}
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <button
               className="icon-btn"
               title="归档"
@@ -370,108 +542,134 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
-
-        {searchOpen && (
-          <div className="sp-search-bar">
-            <Search size={13} className="sp-search-icon" />
-            <input
-              ref={searchInputRef}
-              className="sp-search-input"
-              placeholder="搜索标签页、链接、标签或工作区…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setSearchQuery('');
-                  setSearchOpen(false);
-                } else if (e.key === 'Enter') {
-                  handleSearchEnter();
-                }
-              }}
-            />
-            <button
-              className="sp-search-clear"
-              title={searchQuery ? '清空搜索' : '关闭搜索'}
-              onClick={() => {
-                if (searchQuery) {
-                  setSearchQuery('');
-                  searchInputRef.current?.focus();
-                } else {
-                  setSearchOpen(false);
-                }
-              }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
       </header>
 
       <div className="sp-body-row">
         <main className="sp-content">
-        {!isSearching && state && state.workspaces.length === 0 && (
+        {!isSearching && state && panelItems.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
-            暂无工作区，点击右上角「+」新建，或直接拖入标签页
+            暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页
           </div>
         )}
 
-        {isSearching && filteredWorkspaces.length === 0 && filteredUngroupedTabs.length === 0 && (
+        {isSearching && panelItems.length === 0 && filteredUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
-            未找到与「{searchQuery.trim()}」匹配的标签页或工作区
+            未找到与「{searchQuery.trim()}」匹配的标签页、工作区或小组件
           </div>
         )}
 
-        {filteredWorkspaces.map(({ ws, tabs, totalCount, forceActiveTab }) => (
-          <WorkspaceCard
-            key={ws.id}
-            workspace={ws}
-            tabs={tabs}
-            totalTabCount={isSearching ? totalCount : undefined}
-            locatedTabId={locatedTabId}
-            locatedWorkspaceId={locatedWorkspaceId}
-            draggedTabId={draggedTabId}
-            draggedDivider={draggedDivider}
-            draggedWorkspaceId={draggedWorkspaceId}
-            workspaceDropPosition={
-              workspaceDropTarget?.workspaceId === ws.id ? workspaceDropTarget.position : null
-            }
-            canDragWorkspace={!isSearching}
-            forceExpanded={isSearching}
-            hideDividers={isSearching}
-            forceActiveTab={forceActiveTab}
-            onDragStartTab={setDraggedTabId}
-            onDragEndTab={() => setDraggedTabId(null)}
-            onDragStartDivider={(workspaceId, dividerId) =>
-              setDraggedDivider({ workspaceId, dividerId })
-            }
-            onDragEndDivider={() => setDraggedDivider(null)}
-            onDragStartWorkspace={(workspaceId) => {
-              setDraggedWorkspaceId(workspaceId);
-              setWorkspaceDropTarget(null);
-            }}
-            onDragEndWorkspace={() => {
-              setDraggedWorkspaceId(null);
-              setWorkspaceDropTarget(null);
-            }}
-            onDragOverWorkspace={(targetWorkspaceId, position) => {
-              setWorkspaceDropTarget((prev) =>
-                prev?.workspaceId === targetWorkspaceId && prev.position === position
-                  ? prev
-                  : { workspaceId: targetWorkspaceId, position }
+        {panelItems.map((entry) => {
+          const itemRef: PanelItemRef =
+            entry.kind === 'workspace'
+              ? { kind: 'workspace', id: entry.ws.id }
+              : { kind: 'widget', id: entry.widget.id };
+          const dropPos =
+            panelDropTarget && isSamePanelItem(panelDropTarget.item, itemRef)
+              ? panelDropTarget.position
+              : null;
+
+          if (entry.kind === 'widget') {
+            const commonWidgetProps = {
+              draggedPanelItem,
+              dropPosition: dropPos,
+              canDrag: !isSearching,
+              onDragStartPanelItem: (ref: PanelItemRef) => {
+                setDraggedPanelItem(ref);
+                setPanelDropTarget(null);
+              },
+              onDragEndPanelItem: () => {
+                setDraggedPanelItem(null);
+                setPanelDropTarget(null);
+              },
+              onDragOverPanelItem: (target: PanelItemRef, position: 'before' | 'after') => {
+                setPanelDropTarget((prev) =>
+                  prev && isSamePanelItem(prev.item, target) && prev.position === position
+                    ? prev
+                    : { item: target, position }
+                );
+              },
+              onDragLeavePanelItem: (target: PanelItemRef) => {
+                setPanelDropTarget((prev) =>
+                  prev && isSamePanelItem(prev.item, target) ? null : prev
+                );
+              },
+              onDropPanelItem: handleDropPanelItem,
+            };
+
+            if (entry.widget.type === 'quickLinks') {
+              return (
+                <QuickLinksWidget
+                  key={`wgt-${entry.widget.id}`}
+                  widget={entry.widget}
+                  allTabs={state?.tabs ?? {}}
+                  draggedTabId={draggedTabId}
+                  onDragEndTab={clearTabDrag}
+                  onShowToast={showToast}
+                  {...commonWidgetProps}
+                />
               );
-            }}
-            onDragLeaveWorkspace={(targetWorkspaceId) => {
-              setWorkspaceDropTarget((prev) =>
-                prev?.workspaceId === targetWorkspaceId ? null : prev
-              );
-            }}
-            onDropWorkspace={handleDropWorkspace}
-            onShowToast={showToast}
-          />
-        ))}
+            }
+
+            return (
+              <PomodoroWidget
+                key={`wgt-${entry.widget.id}`}
+                widget={entry.widget}
+                {...commonWidgetProps}
+              />
+            );
+          }
+
+          return (
+            <WorkspaceCard
+              key={`ws-${entry.ws.id}`}
+              workspace={entry.ws}
+              tabs={entry.tabs}
+              totalTabCount={isSearching ? entry.totalCount : undefined}
+              locatedTabId={locatedTabId}
+              locatedWorkspaceId={locatedWorkspaceId}
+              draggedTabId={draggedTabId}
+              draggedDivider={draggedDivider}
+              draggedPanelItem={draggedPanelItem}
+              panelDropPosition={dropPos}
+              canDragWorkspace={!isSearching}
+              forceExpanded={isSearching}
+              hideDividers={isSearching}
+              forceActiveTab={entry.forceActiveTab}
+              onDragStartTab={startTabDrag}
+              onDragEndTab={clearTabDrag}
+              onDragStartDivider={(workspaceId, dividerId) =>
+                setDraggedDivider({ workspaceId, dividerId })
+              }
+              onDragEndDivider={() => setDraggedDivider(null)}
+              onDragStartPanelItem={(ref) => {
+                setDraggedPanelItem(ref);
+                setPanelDropTarget(null);
+              }}
+              onDragEndPanelItem={() => {
+                setDraggedPanelItem(null);
+                setPanelDropTarget(null);
+              }}
+              onDragOverPanelItem={(target, position) => {
+                setPanelDropTarget((prev) =>
+                  prev && isSamePanelItem(prev.item, target) && prev.position === position
+                    ? prev
+                    : { item: target, position }
+                );
+              }}
+              onDragLeavePanelItem={(target) => {
+                setPanelDropTarget((prev) =>
+                  prev && isSamePanelItem(prev.item, target) ? null : prev
+                );
+              }}
+              onDropPanelItem={handleDropPanelItem}
+              onShowToast={showToast}
+            />
+          );
+        })}
 
         {filteredUngroupedTabs.length > 0 && (
           <section
+            id="ungrouped-card"
             className="ungrouped-card"
             data-ws-color="blue"
             onDragOver={(e) => {
@@ -489,6 +687,7 @@ export const App: React.FC = () => {
                   targetParentTabId: null,
                 });
               }
+              clearTabDrag();
             }}
           >
             <div className="ungrouped-header">
@@ -510,14 +709,26 @@ export const App: React.FC = () => {
                 </span>
               </button>
               {!isSearching && (
-                <button
-                  className="smart-btn"
-                  title="按标签规则将未分组标签归入新工作区"
-                  onClick={handleSmartOrganize}
-                >
-                  <Sparkles size={12} />
-                  <span>智能整理</span>
-                </button>
+                <div className="ungrouped-actions">
+                  <button
+                    className="icon-btn icon-btn-sm"
+                    title="在未分组中新建标签页"
+                    onClick={() => {
+                      setUngroupedCollapsed(false);
+                      sendMessage({ type: 'CREATE_WORKSPACE_TAB', workspaceId: null });
+                    }}
+                  >
+                    <Plus size={14} />
+                  </button>
+                  <button
+                    className="smart-btn"
+                    title="按标签规则将未分组标签归入新工作区"
+                    onClick={handleSmartOrganize}
+                  >
+                    <Sparkles size={12} />
+                    <span>智能整理</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -529,8 +740,8 @@ export const App: React.FC = () => {
                   locatedTabId={locatedTabId}
                   draggedTabId={draggedTabId}
                   forceExpanded={isSearching}
-                  onDragStartTab={setDraggedTabId}
-                  onDragEndTab={() => setDraggedTabId(null)}
+                  onDragStartTab={startTabDrag}
+                  onDragEndTab={clearTabDrag}
                 />
               </div>
             )}
@@ -539,13 +750,13 @@ export const App: React.FC = () => {
         </main>
 
         <QuickDropDock
-          draggedTab={draggedTab}
+          draggedTab={quickDropVisible ? draggedTab : null}
           workspaces={state?.workspaces ?? []}
           tabCountsByWorkspace={tabCountsByWorkspace}
           onDropToWorkspace={handleQuickDropToWorkspace}
           onDropToUngrouped={handleQuickDropToUngrouped}
           onDropToNewWorkspace={handleQuickDropToNewWorkspace}
-          onDragCleanup={() => setDraggedTabId(null)}
+          onDragCleanup={clearTabDrag}
         />
       </div>
 

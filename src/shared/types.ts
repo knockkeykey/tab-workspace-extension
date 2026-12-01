@@ -37,6 +37,71 @@ export type WorkspaceRootEntry =
   | { kind: 'tab'; tabId: number }
   | { kind: 'divider'; id: string };
 
+export type WidgetType = 'pomodoro' | 'quickLinks';
+
+export type PomodoroPhase = 'focus' | 'shortBreak' | 'longBreak';
+
+export interface PomodoroConfig {
+  focusMinutes: number;
+  shortBreakMinutes: number;
+  longBreakMinutes: number;
+  longBreakInterval: number;
+  soundEnabled: boolean;
+  autoStartNext: boolean;
+}
+
+export interface PomodoroRuntime {
+  phase: PomodoroPhase;
+  status: 'idle' | 'running' | 'paused';
+  remainingMs: number;
+  endAt: number | null;
+  completedToday: number;
+  completedDate: string; // local YYYY-MM-DD
+  cycleCount: number;
+}
+
+export interface PomodoroWidget {
+  id: string;
+  type: 'pomodoro';
+  name: string;
+  color: WorkspaceColorId;
+  config: PomodoroConfig;
+  runtime: PomodoroRuntime;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QuickLinkItem {
+  id: string;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  customIcon?: string; // optional emoji or custom image URL
+  createdAt: number;
+}
+
+export interface QuickLinksConfig {
+  visibleRows: number; // 1..6, default 2
+  showLabels: boolean; // default true
+}
+
+export interface QuickLinksWidget {
+  id: string;
+  type: 'quickLinks';
+  name: string;
+  color: WorkspaceColorId;
+  config: QuickLinksConfig;
+  links: QuickLinkItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PanelWidget = PomodoroWidget | QuickLinksWidget;
+
+export type PanelItemRef =
+  | { kind: 'workspace'; id: string }
+  | { kind: 'widget'; id: string };
+
 export interface Workspace {
   id: string;
   name: string;
@@ -136,6 +201,8 @@ export interface Settings {
 export interface AppState {
   version: number;
   workspaces: Workspace[];
+  widgets: PanelWidget[];
+  panelOrder: PanelItemRef[];
   tabs: Record<number, TabNode>;
   archives: ArchivedWorkspace[];
   settings: Settings;
@@ -156,6 +223,74 @@ export type RuntimeMessage =
       targetWorkspaceId: string;
       position: 'before' | 'after';
     }
+  | {
+      type: 'REORDER_PANEL_ITEM';
+      item: PanelItemRef;
+      target: PanelItemRef;
+      position: 'before' | 'after';
+    }
+  | {
+      type: 'CREATE_WIDGET';
+      widgetType: WidgetType;
+      name?: string;
+      color?: WorkspaceColorId;
+    }
+  | {
+      type: 'UPDATE_WIDGET';
+      widgetId: string;
+      patch: {
+        name?: string;
+        color?: WorkspaceColorId;
+        config?: Partial<PomodoroConfig> | Partial<QuickLinksConfig>;
+      };
+    }
+  | { type: 'DELETE_WIDGET'; widgetId: string }
+  | {
+      type: 'POMODORO_ACTION';
+      widgetId: string;
+      action: 'start' | 'pause' | 'reset' | 'switchPhase';
+      phase?: PomodoroPhase;
+    }
+  | {
+      type: 'QUICK_LINK_ADD';
+      widgetId: string;
+      link: {
+        title?: string;
+        url: string;
+        favIconUrl?: string;
+        customIcon?: string;
+      };
+    }
+  | {
+      type: 'QUICK_LINK_UPDATE';
+      widgetId: string;
+      linkId: string;
+      patch: {
+        title?: string;
+        url?: string;
+        favIconUrl?: string;
+        customIcon?: string;
+      };
+    }
+  | { type: 'QUICK_LINK_DELETE'; widgetId: string; linkId: string }
+  | {
+      type: 'QUICK_LINK_REORDER';
+      widgetId: string;
+      linkId: string;
+      targetLinkId: string;
+      position: 'before' | 'after';
+    }
+  | {
+      type: 'QUICK_LINK_IMPORT';
+      widgetId: string;
+      links: Array<{
+        title?: string;
+        url: string;
+        favIconUrl?: string;
+        customIcon?: string;
+      }>;
+    }
+  | { type: 'OPEN_QUICK_LINK'; url: string; active?: boolean }
   | { type: 'SET_ALL_WORKSPACES_COLLAPSED'; collapsed: boolean }
   | { type: 'DELETE_WORKSPACE'; workspaceId: string; closeTabs?: boolean }
   | { type: 'ARCHIVE_WORKSPACE'; workspaceId: string }
@@ -165,6 +300,7 @@ export type RuntimeMessage =
   | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
+  | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }
   | { type: 'DUPLICATE_TAB'; tabId: number }
   | { type: 'CLOSE_TAB'; tabId: number; includeSubtree?: boolean }
@@ -197,4 +333,12 @@ export type RuntimeMessage =
 
 export type BroadcastEvent =
   | { type: 'STATE_UPDATED'; state: AppState }
-  | { type: 'LOCATE_TAB_EFFECT'; tabId: number; workspaceId: string | null; toast?: string };
+  | { type: 'LOCATE_TAB_EFFECT'; tabId: number; workspaceId: string | null; toast?: string }
+  | {
+      type: 'POMODORO_FINISHED';
+      widgetId: string;
+      widgetName: string;
+      finishedPhase: PomodoroPhase;
+      nextPhase: PomodoroPhase;
+      soundEnabled: boolean;
+    };

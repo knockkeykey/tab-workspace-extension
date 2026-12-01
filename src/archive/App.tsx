@@ -94,7 +94,7 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
           className={`arc-seg-btn ${tab === 'todos' ? 'active' : ''}`}
           onClick={() => setTab('todos')}
         >
-          待办清单 ({archive.todos.length})
+          待办 ({archive.todos.length})
         </button>
       </div>
 
@@ -171,7 +171,7 @@ export const App: React.FC = () => {
         <header className="page-header">
           <div>
             <h1 className="page-title">归档工作区</h1>
-            <p className="page-subtitle">随时翻看已归档的链接树与待办清单，或一键恢复</p>
+            <p className="page-subtitle">随时翻看已归档的链接树与待办，或一键恢复</p>
           </div>
           <div className="search-box">
             <Search size={14} style={{ color: 'var(--text-tertiary)' }} />

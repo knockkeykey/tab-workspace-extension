@@ -77,6 +77,7 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setHovered(null);
+        onDragCleanup();
       }}
     >
       <div className="quick-drop-header">

@@ -10,7 +10,8 @@
     "storage",
     "alarms",
     "notifications",
-    "scripting"
+    "scripting",
+    "favicon"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

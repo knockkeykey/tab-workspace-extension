@@ -6,7 +6,8 @@ import {
   ONES_ISSUE_TYPE_DOM_SELECTOR,
   ONES_ISSUE_URL_PATTERN,
 } from './tagEngine';
-import type { AppState, Settings, SmartGroupRule, TagRule } from './types';
+import type { AppState, PanelWidget, Settings, SmartGroupRule, TagRule } from './types';
+import { normalizePanelOrder, sanitizeWidget } from './widgets';
 
 function migrateTagRules(rules: TagRule[]): { rules: TagRule[]; insertedSubtask: boolean } {
   const migrated = rules.map((rule) => {
@@ -75,7 +76,7 @@ export const STORAGE_KEY = 'tabspace_state_v1';
 export function createDefaultSettings(): Settings {
   return {
     theme: 'system',
-    smartGroupEnabled: true,
+    smartGroupEnabled: false,
     smartGroupThreshold: 2,
     dedupEnabled: true,
     dedupNormalizeUrl: true,
@@ -90,6 +91,8 @@ export function createInitialState(): AppState {
   return {
     version: 1,
     workspaces: [],
+    widgets: [],
+    panelOrder: [],
     tabs: {},
     archives: [],
     settings: createDefaultSettings(),
@@ -113,15 +116,27 @@ export async function loadAppState(): Promise<AppState> {
       ? saved.settings!.smartGroupRules
       : defaults.settings.smartGroupRules;
 
+  const workspaces = Array.isArray(saved.workspaces)
+    ? saved.workspaces.map((w) => ({
+        ...w,
+        dividers: Array.isArray(w.dividers) ? w.dividers : [],
+        rootOrder: Array.isArray(w.rootOrder) ? w.rootOrder : [],
+      }))
+    : [];
+
+  const widgets: PanelWidget[] = Array.isArray(saved.widgets)
+    ? saved.widgets
+        .map((w) => sanitizeWidget(w))
+        .filter((w): w is PanelWidget => Boolean(w))
+    : [];
+
+  const panelOrder = normalizePanelOrder(saved.panelOrder, workspaces, widgets);
+
   return {
     version: 1,
-    workspaces: Array.isArray(saved.workspaces)
-      ? saved.workspaces.map((w) => ({
-          ...w,
-          dividers: Array.isArray(w.dividers) ? w.dividers : [],
-          rootOrder: Array.isArray(w.rootOrder) ? w.rootOrder : [],
-        }))
-      : [],
+    workspaces,
+    widgets,
+    panelOrder,
     tabs: saved.tabs && typeof saved.tabs === 'object' ? saved.tabs : {},
     archives: Array.isArray(saved.archives) ? saved.archives : [],
     settings: {
