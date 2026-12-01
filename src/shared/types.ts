@@ -188,6 +188,7 @@ export interface SmartGroupRule {
 
 export interface Settings {
   theme: ThemeMode;
+  autoHideSidePanelOnFullscreen: boolean;
   smartGroupEnabled: boolean;
   smartGroupThreshold: number; // default 2, configurable to 1
   dedupEnabled: boolean;
@@ -334,6 +335,7 @@ export type RuntimeMessage =
 export type BroadcastEvent =
   | { type: 'STATE_UPDATED'; state: AppState }
   | { type: 'LOCATE_TAB_EFFECT'; tabId: number; workspaceId: string | null; toast?: string }
+  | { type: 'CLOSE_SIDE_PANEL'; windowId?: number }
   | {
       type: 'POMODORO_FINISHED';
       widgetId: string;

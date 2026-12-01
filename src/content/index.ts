@@ -71,4 +71,36 @@ if (!window.__tabspaceContentLoaded) {
 
   window.addEventListener('hashchange', notifyIfChanged);
   window.addEventListener('popstate', notifyIfChanged);
+
+  // Notify background when a page element (e.g. video player, embedded iframe) enters/exits HTML5 fullscreen
+  const isElementFullscreen = (): boolean =>
+    Boolean(
+      document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
+    );
+
+  let lastFullscreen = isElementFullscreen();
+
+  const notifyFullscreenState = (force = false) => {
+    const fullscreen = isElementFullscreen();
+    if (!force && fullscreen === lastFullscreen) return;
+    lastFullscreen = fullscreen;
+    chrome.runtime
+      .sendMessage({ type: 'CONTENT_FULLSCREEN_CHANGED', fullscreen })
+      .catch(() => {});
+  };
+
+  document.addEventListener('fullscreenchange', () => notifyFullscreenState());
+  document.addEventListener('webkitfullscreenchange', () => notifyFullscreenState());
+  window.addEventListener('pagehide', () => {
+    if (!lastFullscreen) return;
+    lastFullscreen = false;
+    chrome.runtime
+      .sendMessage({ type: 'CONTENT_FULLSCREEN_CHANGED', fullscreen: false })
+      .catch(() => {});
+  });
+
+  if (lastFullscreen) {
+    notifyFullscreenState(true);
+  }
 }

@@ -13,6 +13,7 @@ export default defineConfig({
         sidepanel: resolve(__dirname, 'sidepanel.html'),
         archive: resolve(__dirname, 'archive.html'),
         options: resolve(__dirname, 'options.html'),
+        demo: resolve(__dirname, 'demo.html'),
         background: resolve(__dirname, 'src/background/index.ts'),
       },
       output: {

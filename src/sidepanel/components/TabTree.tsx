@@ -585,7 +585,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </button>
             <button
               className="icon-btn icon-btn-sm"
-              title="关闭标签（按住 Option / Shift 点击关闭整棵子树）"
+              title="关闭标签（按住 Shift / Alt 点击关闭整棵子树）"
               onClick={(e) =>
                 sendMessage({
                   type: 'CLOSE_TAB',

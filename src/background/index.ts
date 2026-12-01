@@ -1081,8 +1081,44 @@ async function checkTodoReminders(): Promise<void> {
 // Configure Side Panel to open on extension icon click
 chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
 
+async function closeSidePanelForFullscreen(tabId: number, windowId?: number): Promise<void> {
+  if (!state.settings.autoHideSidePanelOnFullscreen) return;
+  const targetWindowId = windowId ?? state.tabs[tabId]?.windowId;
+
+  // Broadcast to sidepanel.html so the panel in that specific window calls window.close()
+  broadcast({ type: 'CLOSE_SIDE_PANEL', windowId: targetWindowId });
+
+  // Also invoke chrome.sidePanel.close() on Chrome 141+ if available
+  const sidePanelApi = chrome.sidePanel as unknown as {
+    close?: (options: { windowId?: number; tabId?: number }) => Promise<void>;
+  };
+  if (sidePanelApi?.close) {
+    await sidePanelApi
+      .close(targetWindowId !== undefined ? { windowId: targetWindowId } : { tabId })
+      .catch(() => {});
+  }
+}
+
+async function injectContentScriptIntoOpenTabs(): Promise<void> {
+  if (!chrome.scripting?.executeScript) return;
+  const openTabs = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
+  await Promise.all(
+    openTabs.map(async (tab) => {
+      if (tab.id === undefined || tab.discarded || !isTrackableUrl(tab.url || '')) return;
+      await chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          files: ['content.js'],
+        })
+        .catch(() => {});
+    })
+  );
+}
+
 chrome.runtime.onInstalled.addListener(() => {
-  ensureInitialized().catch(() => {});
+  ensureInitialized()
+    .then(() => injectContentScriptIntoOpenTabs())
+    .catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -2536,6 +2572,15 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'CONTENT_FULLSCREEN_CHANGED' && sender.tab?.id) {
+    if (message.fullscreen) {
+      ensureInitialized()
+        .then(() => closeSidePanelForFullscreen(sender.tab!.id!, sender.tab!.windowId))
+        .catch(() => {});
+    }
+    return false;
+  }
+
   if (message?.type === 'CONTENT_ROUTE_CHANGED' && sender.tab?.id) {
     ensureInitialized()
       .then(async () => {

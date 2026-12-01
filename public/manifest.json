@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "TabSpace — 工作区与树形标签",
+  "name": "TabSpace",
   "version": "1.0.0",
   "description": "极简风格的浏览器工作区、树形标签、智能分组、待办清单与番茄钟管理扩展。",
   "permissions": [

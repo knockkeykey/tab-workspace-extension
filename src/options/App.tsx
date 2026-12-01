@@ -234,6 +234,15 @@ export const App: React.FC = () => {
     e.target.value = '';
   };
 
+  const openDemoPage = () => {
+    const targetPath = 'demo.html';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create && chrome.runtime?.getURL) {
+      chrome.tabs.create({ url: chrome.runtime.getURL(targetPath) });
+    } else {
+      window.open(targetPath, '_blank', 'noopener');
+    }
+  };
+
   if (!settings) return null;
 
   return (
@@ -253,9 +262,9 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* 1. Appearance */}
+        {/* 1. Appearance & Display */}
         <section className="opt-section">
-          <div className="opt-section-title">外观</div>
+          <div className="opt-section-title">外观与显示</div>
           <div className="opt-card">
             <div className="opt-row">
               <div>
@@ -280,6 +289,24 @@ export const App: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="opt-row">
+              <div>
+                <div className="opt-row-title">全屏时自动隐藏侧边栏</div>
+                <div className="opt-row-desc">
+                  观看视频或网页全屏演示时自动收起 TabSpace（不影响浏览器窗口全屏办公）
+                </div>
+              </div>
+              <button
+                className={`apple-switch ${settings.autoHideSidePanelOnFullscreen ? 'on' : ''}`}
+                onClick={() =>
+                  save({
+                    ...settings,
+                    autoHideSidePanelOnFullscreen: !settings.autoHideSidePanelOnFullscreen,
+                  })
+                }
+              />
             </div>
           </div>
         </section>
@@ -745,6 +772,31 @@ export const App: React.FC = () => {
             </div>
           </div>
         </section>
+
+        <footer
+          style={{
+            marginTop: 8,
+            paddingBottom: 12,
+            display: 'flex',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <button
+            type="button"
+            onClick={openDemoPage}
+            style={{
+              fontSize: 12,
+              color: 'var(--text-tertiary)',
+              background: 'transparent',
+              border: 'none',
+              padding: '4px 6px',
+              cursor: 'pointer',
+              opacity: 0.72,
+            }}
+          >
+            演示示例
+          </button>
+        </footer>
       </div>
     </div>
   );

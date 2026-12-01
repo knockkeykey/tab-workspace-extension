@@ -42,8 +42,22 @@ function matchesTabQuery(node: TabNode, q: string): boolean {
   return false;
 }
 
-export const App: React.FC = () => {
-  const [state, setState] = useState<AppState | null>(null);
+export interface SidePanelAppProps {
+  embedded?: boolean;
+  demoMode?: boolean;
+  staticState?: AppState;
+  initialSearchQuery?: string;
+  forceOpenMenuWorkspaceId?: string;
+}
+
+export const App: React.FC<SidePanelAppProps> = ({
+  embedded = false,
+  demoMode = false,
+  staticState,
+  initialSearchQuery = '',
+  forceOpenMenuWorkspaceId,
+}) => {
+  const [state, setState] = useState<AppState | null>(staticState ?? null);
   const [ungroupedCollapsed, setUngroupedCollapsed] = useState(false);
   const [locatedTabId, setLocatedTabId] = useState<number | null>(null);
   const [locatedWorkspaceId, setLocatedWorkspaceId] = useState<string | null>(null);
@@ -60,11 +74,17 @@ export const App: React.FC = () => {
     position: 'before' | 'after';
   } | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const locateTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (staticState) {
+      setState(staticState);
+    }
+  }, [staticState]);
 
   const showToast = (text: string) => {
     setToast(text);
@@ -91,18 +111,33 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
+    if (staticState) return;
     fetchAppState()
       .then((s) => {
         setState(s);
-        applyTheme(s.settings.theme);
+        if (!embedded) applyTheme(s.settings.theme);
       })
       .catch(() => {});
     return subscribeEvents((evt) => {
       if (evt.type === 'STATE_UPDATED') {
         setState(evt.state);
-        applyTheme(evt.state.settings.theme);
+        if (!embedded) applyTheme(evt.state.settings.theme);
       } else if (evt.type === 'LOCATE_TAB_EFFECT') {
         triggerLocateEffect(evt.tabId, evt.workspaceId, evt.toast);
+      } else if (evt.type === 'CLOSE_SIDE_PANEL') {
+        if (embedded) return;
+        if (evt.windowId !== undefined && typeof chrome !== 'undefined' && chrome.windows?.getCurrent) {
+          chrome.windows
+            .getCurrent()
+            .then((win) => {
+              if (win.id === evt.windowId) {
+                window.close();
+              }
+            })
+            .catch(() => window.close());
+        } else {
+          window.close();
+        }
       } else if (evt.type === 'POMODORO_FINISHED') {
         if (evt.soundEnabled) playPomodoroChime();
         const finishedLabel = POMODORO_PHASE_LABELS[evt.finishedPhase];
@@ -110,7 +145,7 @@ export const App: React.FC = () => {
         showToast(`${evt.widgetName}：${finishedLabel}结束，下一阶段 ${nextLabel}`);
       }
     });
-  }, []);
+  }, [staticState, embedded]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -373,6 +408,10 @@ export const App: React.FC = () => {
   };
 
   const openExtensionPage = (path: string) => {
+    if (demoMode) {
+      showToast(path.includes('archive') ? '演示模式：归档空间入口' : '演示模式：设置页入口');
+      return;
+    }
     chrome.tabs.create({ url: chrome.runtime.getURL(path) });
   };
 
@@ -445,7 +484,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="sp-shell">
+    <div className={`sp-shell ${embedded ? 'is-embedded' : ''}`}>
       <header className="sp-header">
         <div className="sp-header-row">
           <div className="sp-search-bar" title="搜索标签页、链接、标签或工作区 (⌘K)">
@@ -635,6 +674,7 @@ export const App: React.FC = () => {
               forceExpanded={isSearching}
               hideDividers={isSearching}
               forceActiveTab={entry.forceActiveTab}
+              forceMenuOpen={forceOpenMenuWorkspaceId === entry.ws.id}
               onDragStartTab={startTabDrag}
               onDragEndTab={clearTabDrag}
               onDragStartDivider={(workspaceId, dividerId) =>

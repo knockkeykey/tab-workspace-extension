@@ -1,5 +1,6 @@
 /* Apple HIG-inspired Design Tokens (Light, Dark & System) */
-:root {
+:root,
+[data-theme="light"] {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
 
   --bg-canvas: #f5f5f7;
@@ -39,8 +40,9 @@
   --ws-tag-medium-text-mode: 0;
 }
 
-/* Dark theme when explicitly selected OR following system */
-:root[data-theme="dark"] {
+/* Dark theme when explicitly selected OR scoped on a container */
+:root[data-theme="dark"],
+[data-theme="dark"] {
   --bg-canvas: #161618;
   --bg-surface: #1f1f22;
   --bg-surface-hover: rgba(255, 255, 255, 0.065);

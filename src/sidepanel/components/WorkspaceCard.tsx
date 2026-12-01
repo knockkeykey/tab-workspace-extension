@@ -34,6 +34,7 @@ interface WorkspaceCardProps {
   forceExpanded?: boolean;
   hideDividers?: boolean;
   forceActiveTab?: 'tree' | 'todos';
+  forceMenuOpen?: boolean;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
   onDragStartDivider: (workspaceId: string, dividerId: string) => void;
@@ -64,6 +65,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   forceExpanded = false,
   hideDividers = false,
   forceActiveTab,
+  forceMenuOpen = false,
   onDragStartTab,
   onDragEndTab,
   onDragStartDivider,
@@ -312,7 +314,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             <MoreHorizontal size={14} />
           </button>
 
-          {menuOpen && (
+          {(menuOpen || forceMenuOpen) && (
             <div className="popover-menu">
               <div className="color-dots-row">
                 {WORKSPACE_COLORS.map((c) => (

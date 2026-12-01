@@ -76,6 +76,7 @@ export const STORAGE_KEY = 'tabspace_state_v1';
 export function createDefaultSettings(): Settings {
   return {
     theme: 'system',
+    autoHideSidePanelOnFullscreen: true,
     smartGroupEnabled: false,
     smartGroupThreshold: 2,
     dedupEnabled: true,

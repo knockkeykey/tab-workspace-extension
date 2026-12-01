@@ -3,6 +3,12 @@
   flex-direction: column;
   height: 100vh;
   background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.sp-shell.is-embedded {
+  height: 100%;
+  min-height: 0;
 }
 
 .sp-header {
