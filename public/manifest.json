@@ -9,7 +9,8 @@
     "sidePanel",
     "storage",
     "alarms",
-    "notifications"
+    "notifications",
+    "scripting"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

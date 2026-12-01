@@ -1,21 +1,58 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Monitor, Moon, Plus, RotateCcw, Save, Sun, Trash2, Upload } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Download,
+  GripVertical,
+  HelpCircle,
+  Monitor,
+  Moon,
+  Plus,
+  RotateCcw,
+  Save,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { fetchAppState, sendMessage } from '../shared/runtime';
-import { DEFAULT_TAG_RULES } from '../shared/tagEngine';
+import { DEFAULT_SMART_GROUP_RULES, DEFAULT_TAG_RULES } from '../shared/tagEngine';
 import { applyTheme } from '../shared/theme';
-import type { Settings, TagRule, TagTone, ThemeMode } from '../shared/types';
+import type { Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
 import './options.css';
 
-const TONE_OPTIONS: Array<{ value: TagTone; label: string }> = [
-  { value: 'deep', label: '深色（高醒目）' },
-  { value: 'medium', label: '中色' },
-  { value: 'soft', label: '浅色' },
-  { value: 'subtle', label: '极浅描边' },
+const TONE_LIST: Array<{ value: TagTone; hint: string }> = [
+  { value: 'deep', hint: '高醒目' },
+  { value: 'medium', hint: '标准' },
+  { value: 'soft', hint: '柔和' },
+  { value: 'subtle', hint: '极浅描边' },
 ];
+
+interface HelpTipProps {
+  text: string;
+  example?: string;
+}
+
+const HelpTip: React.FC<HelpTipProps> = ({ text, example }) => (
+  <span className="help-tip" tabIndex={0} aria-label={text}>
+    <HelpCircle size={13} />
+    <span className="help-tip-bubble" role="tooltip">
+      <span className="help-tip-text">{text}</span>
+      {example && <code className="help-tip-example">{example}</code>}
+    </span>
+  </span>
+);
 
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState('');
+  const [expandedRuleIds, setExpandedRuleIds] = useState<Set<string>>(new Set());
+  const [tonePickerRuleId, setTonePickerRuleId] = useState<string | null>(null);
+  const [draggedRuleId, setDraggedRuleId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -26,6 +63,13 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!tonePickerRuleId) return;
+    const handleDocClick = () => setTonePickerRuleId(null);
+    document.addEventListener('click', handleDocClick);
+    return () => document.removeEventListener('click', handleDocClick);
+  }, [tonePickerRuleId]);
 
   const flashStatus = (msg: string) => {
     setStatus(msg);
@@ -38,6 +82,8 @@ export const App: React.FC = () => {
     await sendMessage({ type: 'UPDATE_SETTINGS', settings: next });
     flashStatus('已保存设置');
   };
+
+  // ==================== Tag Rule Helpers ====================
 
   const updateRule = (id: string, patch: Partial<TagRule>) => {
     if (!settings) return;
@@ -55,11 +101,8 @@ export const App: React.FC = () => {
       tone: 'medium',
       enabled: true,
       urlPattern: '',
-      titlePattern: '',
       domSelector: '',
       domTextPattern: '',
-      enableSmartGroup: true,
-      smartGroupName: '',
     };
     setSettings({ ...settings, tagRules: [...settings.tagRules, newRule] });
   };
@@ -69,8 +112,94 @@ export const App: React.FC = () => {
     setSettings({
       ...settings,
       tagRules: settings.tagRules.filter((r) => r.id !== id),
+      smartGroupRules: settings.smartGroupRules.map((sg) => ({
+        ...sg,
+        tagRuleIds: sg.tagRuleIds.filter((rid) => rid !== id),
+      })),
     });
   };
+
+  const moveRuleByDelta = (index: number, delta: -1 | 1) => {
+    if (!settings) return;
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= settings.tagRules.length) return;
+    const next = [...settings.tagRules];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIdx, 0, moved);
+    setSettings({ ...settings, tagRules: next });
+  };
+
+  const reorderRule = (sourceId: string, targetId: string, position: 'before' | 'after') => {
+    if (!settings || sourceId === targetId) return;
+    const list = [...settings.tagRules];
+    const fromIdx = list.findIndex((r) => r.id === sourceId);
+    if (fromIdx === -1) return;
+    const [moved] = list.splice(fromIdx, 1);
+    const toIdx = list.findIndex((r) => r.id === targetId);
+    if (toIdx === -1) return;
+    list.splice(position === 'before' ? toIdx : toIdx + 1, 0, moved);
+    setSettings({ ...settings, tagRules: list });
+  };
+
+  const toggleRuleExpanded = (id: string) => {
+    setExpandedRuleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // ==================== Smart Group Helpers ====================
+
+  const updateSmartGroup = (id: string, patch: Partial<SmartGroupRule>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      smartGroupRules: settings.smartGroupRules.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+    });
+  };
+
+  const toggleSmartGroupTag = (groupId: string, tagRuleId: string) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      smartGroupRules: settings.smartGroupRules.map((g) => {
+        if (g.id !== groupId) return g;
+        const exists = g.tagRuleIds.includes(tagRuleId);
+        return {
+          ...g,
+          tagRuleIds: exists
+            ? g.tagRuleIds.filter((id) => id !== tagRuleId)
+            : [...g.tagRuleIds, tagRuleId],
+        };
+      }),
+    });
+  };
+
+  const addSmartGroup = () => {
+    if (!settings) return;
+    const newGroup: SmartGroupRule = {
+      id: `sg_${Date.now().toString(36)}`,
+      name: '新分组',
+      enabled: true,
+      tagRuleIds: [],
+    };
+    setSettings({
+      ...settings,
+      smartGroupRules: [...settings.smartGroupRules, newGroup],
+    });
+  };
+
+  const deleteSmartGroup = (id: string) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      smartGroupRules: settings.smartGroupRules.filter((g) => g.id !== id),
+    });
+  };
+
+  // ==================== Export / Import ====================
 
   const handleExport = async () => {
     const res = await sendMessage<{ ok: boolean; data: unknown }>({ type: 'EXPORT_STATE' });
@@ -113,7 +242,7 @@ export const App: React.FC = () => {
         <header className="opt-header">
           <div>
             <h1 className="opt-title">TabSpace 设置</h1>
-            <p className="opt-subtitle">配置自动标签规则、智能分组、重复链接拦截与本地备份</p>
+            <p className="opt-subtitle">自动标签、智能分组、重复链接拦截与本地备份</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {status && <span className="opt-status">{status}</span>}
@@ -124,7 +253,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Appearance */}
+        {/* 1. Appearance */}
         <section className="opt-section">
           <div className="opt-section-title">外观</div>
           <div className="opt-card">
@@ -155,15 +284,282 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* General & Smart Grouping */}
+        {/* 2. Auto Tagging Rules (Decoupled from Smart Grouping) */}
         <section className="opt-section">
-          <div className="opt-section-title">智能分组与去重</div>
-          <div className="opt-card">
+          <div className="opt-section-head">
+            <div className="opt-section-title">
+              自动打标签规则
+              <HelpTip
+                text="按从上到下的顺序依次匹配，命中第一条后停止。拖动左侧把手可调整优先级；点击标签胶囊可直接切换同色系深浅样式（实际颜色会自动跟随所在工作区色系）。"
+                example="越精细的规则（如 ones-缺陷）应排在越通用规则（如 ONES）上方"
+              />
+            </div>
+            <span className="opt-section-hint">按顺序优先匹配 · 拖动调整优先级</span>
+          </div>
+
+          <div className="opt-card opt-card-visible" data-ws-color="blue">
+            <div className="rule-list-header">
+              <span className="rule-col-order">顺序</span>
+              <span className="rule-col-preview">
+                样式示例
+                <HelpTip text="点击胶囊可直接预览并切换 4 种同色系深浅，渲染时会跟随所在工作区颜色。" />
+              </span>
+              <span className="rule-col-name">标签名</span>
+              <span className="rule-col-url">
+                URL / 域名正则
+                <HelpTip
+                  text="用正则表达式或关键词匹配网页地址，不区分大小写。"
+                  example="例如：figma\\.com/(design|file)"
+                />
+              </span>
+              <span className="rule-col-actions">操作</span>
+            </div>
+
+            {settings.tagRules.map((rule, idx) => {
+              const hasDomConfig = Boolean(
+                rule.domSelector?.trim() || rule.domTextPattern?.trim()
+              );
+              const isExpanded = expandedRuleIds.has(rule.id);
+              const isPickerOpen = tonePickerRuleId === rule.id;
+              const isDropBefore =
+                dropTarget?.id === rule.id && dropTarget.position === 'before';
+              const isDropAfter =
+                dropTarget?.id === rule.id && dropTarget.position === 'after';
+
+              return (
+                <div
+                  key={rule.id}
+                  className={[
+                    'rule-item',
+                    !rule.enabled ? 'is-disabled' : '',
+                    draggedRuleId === rule.id ? 'is-dragging' : '',
+                    isDropBefore ? 'drop-before' : '',
+                    isDropAfter ? 'drop-after' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', rule.id);
+                    setDraggedRuleId(rule.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedRuleId(null);
+                    setDropTarget(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggedRuleId || draggedRuleId === rule.id) return;
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position =
+                      e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                    setDropTarget({ id: rule.id, position });
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                    if (dropTarget?.id === rule.id) setDropTarget(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const sourceId = draggedRuleId || e.dataTransfer.getData('text/plain');
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position =
+                      e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                    setDraggedRuleId(null);
+                    setDropTarget(null);
+                    if (sourceId) reorderRule(sourceId, rule.id, position);
+                  }}
+                >
+                  <div className="rule-main-row">
+                    {/* Order & Drag Handle */}
+                    <div className="rule-order-cell">
+                      <span className="rule-drag-handle" title="拖动调整匹配优先级">
+                        <GripVertical size={14} />
+                      </span>
+                      <span className="rule-index">{idx + 1}</span>
+                      <div className="rule-move-btns">
+                        <button
+                          className="mini-icon-btn"
+                          title="上移一位"
+                          disabled={idx === 0}
+                          onClick={() => moveRuleByDelta(idx, -1)}
+                        >
+                          <ArrowUp size={11} />
+                        </button>
+                        <button
+                          className="mini-icon-btn"
+                          title="下移一位"
+                          disabled={idx === settings.tagRules.length - 1}
+                          onClick={() => moveRuleByDelta(idx, 1)}
+                        >
+                          <ArrowDown size={11} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Visual Tone Preview Picker */}
+                    <div
+                      className="tone-preview-cell"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="tone-preview-trigger"
+                        title="点击切换标签深浅样式"
+                        onClick={() =>
+                          setTonePickerRuleId(isPickerOpen ? null : rule.id)
+                        }
+                      >
+                        <span className="tag-pill" data-tone={rule.tone}>
+                          {rule.name.trim() || '标签'}
+                        </span>
+                      </button>
+
+                      {isPickerOpen && (
+                        <div className="tone-popover">
+                          <div className="tone-popover-title">选择同色系深浅</div>
+                          <div className="tone-popover-grid">
+                            {TONE_LIST.map((t) => (
+                              <button
+                                key={t.value}
+                                type="button"
+                                className={`tone-option-card ${
+                                  rule.tone === t.value ? 'selected' : ''
+                                }`}
+                                onClick={() => {
+                                  updateRule(rule.id, { tone: t.value });
+                                  setTonePickerRuleId(null);
+                                }}
+                              >
+                                <span className="tag-pill" data-tone={t.value}>
+                                  {rule.name.trim() || '标签'}
+                                </span>
+                                <span className="tone-option-hint">{t.hint}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Tag Name */}
+                    <input
+                      className="rule-input"
+                      placeholder="标签名"
+                      value={rule.name}
+                      onChange={(e) => updateRule(rule.id, { name: e.target.value })}
+                    />
+
+                    {/* URL Regex */}
+                    <input
+                      className="rule-input rule-input-mono"
+                      placeholder="例如 figma\.com/design"
+                      value={rule.urlPattern}
+                      onChange={(e) => updateRule(rule.id, { urlPattern: e.target.value })}
+                    />
+
+                    {/* Row Actions */}
+                    <div className="rule-actions-cell">
+                      <button
+                        type="button"
+                        className={`rule-adv-btn ${isExpanded ? 'active' : ''} ${
+                          hasDomConfig ? 'configured' : ''
+                        }`}
+                        title="页面内容细分（DOM 匹配）"
+                        onClick={() => toggleRuleExpanded(rule.id)}
+                      >
+                        <SlidersHorizontal size={13} />
+                        {hasDomConfig && <span className="rule-adv-dot" />}
+                      </button>
+                      <button
+                        type="button"
+                        className={`apple-switch apple-switch-sm ${rule.enabled ? 'on' : ''}`}
+                        title={rule.enabled ? '已启用' : '已停用'}
+                        onClick={() => updateRule(rule.id, { enabled: !rule.enabled })}
+                      />
+                      <button
+                        type="button"
+                        className="btn-danger-icon"
+                        title="删除规则"
+                        onClick={() => deleteRule(rule.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Collapsible Advanced DOM Matching */}
+                  {isExpanded && (
+                    <div className="rule-advanced-panel">
+                      <div className="field">
+                        <label className="field-label-row">
+                          DOM 选择器（可选）
+                          <HelpTip
+                            text="仅提取该 CSS 选择器命中元素的文本进行判断；留空则扫描页面正文。适合同一域名下按页面元素细分类型。"
+                            example='.base-task-detail-form a[href*="issueTypeUUID="]'
+                          />
+                        </label>
+                        <input
+                          className="rule-input-mono"
+                          placeholder="留空则扫描页面全文"
+                          value={rule.domSelector ?? ''}
+                          onChange={(e) => updateRule(rule.id, { domSelector: e.target.value })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label-row">
+                          页面内容特征正则（可选）
+                          <HelpTip
+                            text="在 DOM 选择器（或全文）提取的文本中匹配此正则，命中后才打上该标签。"
+                            example="(缺陷|Bug|BUG)"
+                          />
+                        </label>
+                        <input
+                          className="rule-input-mono"
+                          placeholder="例如 (缺陷|Bug)"
+                          value={rule.domTextPattern ?? ''}
+                          onChange={(e) =>
+                            updateRule(rule.id, { domTextPattern: e.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            <div className="opt-toolbar">
+              <button className="btn-secondary" onClick={addRule}>
+                <Plus size={14} />
+                新增标签规则
+              </button>
+              <button
+                className="btn-secondary"
+                onClick={() => save({ ...settings, tagRules: DEFAULT_TAG_RULES })}
+              >
+                <RotateCcw size={13} />
+                恢复默认标签
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Smart Grouping (Independent Section) */}
+        <section className="opt-section">
+          <div className="opt-section-title">
+            智能分组
+            <HelpTip
+              text="与自动打标签独立配置：仅针对从外部打开、尚未归属任何工作区的散落标签生效。不会拆走已有工作区中的标签，也不会自动把外部链接塞进已有工作区。"
+            />
+          </div>
+          <div className="opt-card opt-card-visible" data-ws-color="blue">
             <div className="opt-row">
               <div>
                 <div className="opt-row-title">外部散落链接自动智能分组</div>
                 <div className="opt-row-desc">
-                  仅针对外部打开的未分组链接生效（不拆走已有工作区内的子链接，也不自动插入已有工作区）
+                  开启后，未分组标签达到成组阈值时自动新建对应工作区
                 </div>
               </div>
               <button
@@ -176,26 +572,124 @@ export const App: React.FC = () => {
 
             <div className="opt-row">
               <div>
-                <div className="opt-row-title">自动成组阈值</div>
+                <div className="opt-row-title field-label-row">
+                  自动成组阈值
+                  <HelpTip
+                    text="未分组区域中，归属同一分组规则的标签达到该数量时才自动创建新工作区。设为 1 表示只要打开 1 个匹配标签就立即成组。"
+                  />
+                </div>
                 <div className="opt-row-desc">
-                  未分组中达到几个同类标签时自动创建新工作区（设为 1 即开即组）
+                  达到几个同类标签时自动创建新工作区
                 </div>
               </div>
-              <input
-                type="number"
-                min={1}
-                max={10}
-                className="num-input"
-                value={settings.smartGroupThreshold}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    smartGroupThreshold: Math.max(1, Number(e.target.value) || 1),
-                  })
-                }
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  className="num-input"
+                  value={settings.smartGroupThreshold}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      smartGroupThreshold: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                />
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>个</span>
+              </div>
             </div>
 
+            {/* Smart Group Mappings */}
+            <div className="sg-subhead">
+              <span className="field-label-row">
+                分组映射规则
+                <HelpTip
+                  text="配置每个自动工作区包含哪些标签。多个细分标签可归入同一个工作区，无需重复写 URL 正则。"
+                  example="例如：「ONES」工作区勾选 ones-缺陷、ones-子任务、ones-需求、ONES"
+                />
+              </span>
+              <span className="opt-section-hint">点击下方标签勾选归属关系</span>
+            </div>
+
+            {settings.smartGroupRules.map((group) => (
+              <div
+                key={group.id}
+                className={`sg-item ${!group.enabled ? 'is-disabled' : ''}`}
+              >
+                <div className="sg-item-top">
+                  <input
+                    className="rule-input sg-name-input"
+                    placeholder="工作区名称"
+                    value={group.name}
+                    onChange={(e) => updateSmartGroup(group.id, { name: e.target.value })}
+                  />
+                  <div className="sg-item-actions">
+                    <button
+                      type="button"
+                      className={`apple-switch apple-switch-sm ${group.enabled ? 'on' : ''}`}
+                      title={group.enabled ? '已启用' : '已停用'}
+                      onClick={() => updateSmartGroup(group.id, { enabled: !group.enabled })}
+                    />
+                    <button
+                      type="button"
+                      className="btn-danger-icon"
+                      title="删除分组规则"
+                      onClick={() => deleteSmartGroup(group.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sg-tags-pool">
+                  {settings.tagRules.length === 0 ? (
+                    <span className="sg-empty-hint">请先在上方添加至少一条标签规则</span>
+                  ) : (
+                    settings.tagRules.map((tr) => {
+                      const selected = group.tagRuleIds.includes(tr.id);
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          className={`sg-tag-chip ${selected ? 'is-selected' : ''}`}
+                          onClick={() => toggleSmartGroupTag(group.id, tr.id)}
+                        >
+                          {selected && <Check size={11} />}
+                          <span>{tr.name.trim() || '未命名标签'}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ))}
+
+            <div className="opt-toolbar">
+              <button className="btn-secondary" onClick={addSmartGroup}>
+                <Plus size={14} />
+                新增分组规则
+              </button>
+              <button
+                className="btn-secondary"
+                onClick={() =>
+                  save({ ...settings, smartGroupRules: DEFAULT_SMART_GROUP_RULES })
+                }
+              >
+                <RotateCcw size={13} />
+                恢复默认分组
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 4. Deduplication & Reminders */}
+        <section className="opt-section">
+          <div className="opt-section-title">
+            重复链接与提醒
+            <HelpTip text="控制重复打开相同网页时的自动跳转去重行为，以及工作区待办到期前的系统桌面提醒。" />
+          </div>
+          <div className="opt-card opt-card-visible">
             <div className="opt-row">
               <div>
                 <div className="opt-row-title">重复链接自动定位</div>
@@ -211,9 +705,15 @@ export const App: React.FC = () => {
 
             <div className="opt-row">
               <div>
-                <div className="opt-row-title">智能规范化 URL 匹配</div>
+                <div className="opt-row-title field-label-row">
+                  智能规范化 URL 匹配
+                  <HelpTip
+                    text="忽略 utm_*、spm 等追踪参数；并将不同视图下打开的同一 ONES 单号、同一 Figma 节点识别为同一个页面。"
+                    example="如不同列表打开的 .../issue/ZT-18772 视为同一链接"
+                  />
+                </div>
                 <div className="opt-row-desc">
-                  忽略 utm 等追踪参数，并将同一 ONES 单号或同一 Figma 节点识别为同一链接
+                  忽略追踪参数并智能合并同单号 / 同设计稿链接
                 </div>
               </div>
               <button
@@ -256,142 +756,7 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* Tagging Rules */}
-        <section className="opt-section">
-          <div className="opt-section-title">自动打标签与智能分组规则（按顺序优先匹配）</div>
-          <div className="opt-card">
-            {settings.tagRules.map((rule) => (
-              <div className="rule-item" key={rule.id}>
-                <div className="rule-grid">
-                  <div className="field">
-                    <label>标签名</label>
-                    <input
-                      value={rule.name}
-                      onChange={(e) => updateRule(rule.id, { name: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>同色系深浅</label>
-                    <select
-                      value={rule.tone}
-                      onChange={(e) => updateRule(rule.id, { tone: e.target.value as TagTone })}
-                    >
-                      {TONE_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>URL / 域名正则</label>
-                    <input
-                      placeholder="例如 figma\.com/design"
-                      value={rule.urlPattern}
-                      onChange={(e) => updateRule(rule.id, { urlPattern: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>页面标题正则（可选）</label>
-                    <input
-                      placeholder="留空不限"
-                      value={rule.titlePattern ?? ''}
-                      onChange={(e) => updateRule(rule.id, { titlePattern: e.target.value })}
-                    />
-                  </div>
-                </div>
-
-                <div className="rule-grid-2">
-                  <div className="field">
-                    <label>DOM 选择器（可选，留空扫全文）</label>
-                    <input
-                      placeholder="例如 .issue-type-badge"
-                      value={rule.domSelector ?? ''}
-                      onChange={(e) => updateRule(rule.id, { domSelector: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>页面内容特征正则（同域名细分，可选）</label>
-                    <input
-                      placeholder="例如 (缺陷|Bug)"
-                      value={rule.domTextPattern ?? ''}
-                      onChange={(e) => updateRule(rule.id, { domTextPattern: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>智能分组名（勾选参与分组时生效）</label>
-                    <input
-                      placeholder="默认同标签名"
-                      value={rule.smartGroupName ?? ''}
-                      onChange={(e) => updateRule(rule.id, { smartGroupName: e.target.value })}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 14 }}>
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        fontSize: 12,
-                        color: 'var(--text-secondary)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={rule.enableSmartGroup}
-                        onChange={(e) =>
-                          updateRule(rule.id, { enableSmartGroup: e.target.checked })
-                        }
-                      />
-                      智能分组
-                    </label>
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        fontSize: 12,
-                        color: 'var(--text-secondary)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled}
-                        onChange={(e) => updateRule(rule.id, { enabled: e.target.checked })}
-                      />
-                      启用
-                    </label>
-                    <button
-                      className="btn-danger-icon"
-                      title="删除规则"
-                      onClick={() => deleteRule(rule.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-
-            <div className="opt-toolbar">
-              <button className="btn-secondary" onClick={addRule}>
-                <Plus size={14} />
-                新增规则
-              </button>
-              <button
-                className="btn-secondary"
-                onClick={() => save({ ...settings, tagRules: DEFAULT_TAG_RULES })}
-              >
-                <RotateCcw size={13} />
-                恢复默认规则
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Backup */}
+        {/* 5. Backup */}
         <section className="opt-section">
           <div className="opt-section-title">本地数据备份</div>
           <div className="opt-card">

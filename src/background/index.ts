@@ -5,6 +5,7 @@ import {
 } from '../shared/colors';
 import { createInitialState, loadAppState, saveAppState } from '../shared/storage';
 import {
+  deriveSmartGroupRulesFromTagRules,
   evaluateTagRules,
   getCandidateDomRules,
   getEffectiveTag,
@@ -41,8 +42,19 @@ const internalGroupOps = new Set<number>();
 const pendingChildParentMap = new Map<number, { workspaceId: string | null; parentTabId: number }>();
 const subtreeClosingTabs = new Set<number>();
 const dedupClosingTabs = new Set<number>();
+const skipDedupTabs = new Set<number>();
 const lastActiveWorkspaceByWindow = new Map<number, string | null>();
 let internalTabMoveDepth = 0;
+let pendingDuplicateContext: {
+  sourceTabId: number;
+  workspaceId: string | null;
+  parentTabId: number | null;
+} | null = null;
+
+function markTabSkipDedup(tabId: number): void {
+  skipDedupTabs.add(tabId);
+  setTimeout(() => skipDedupTabs.delete(tabId), 5000);
+}
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -258,6 +270,15 @@ function tabFromChrome(
     ? evaluateTagRules(url, title, state.settings.tagRules)
     : null;
 
+  const preservePrevDomTag =
+    Boolean(prev?.autoTag) &&
+    prev!.url === url &&
+    (prev!.autoTag!.ruleId
+      ? getCandidateDomRules(url, title, state.settings.tagRules).some(
+          (r) => r.id === prev!.autoTag!.ruleId
+        )
+      : !autoTag);
+
   return {
     tabId: tab.id!,
     windowId: tab.windowId,
@@ -273,7 +294,7 @@ function tabFromChrome(
     muted: Boolean(tab.mutedInfo?.muted),
     status: tab.status === 'loading' ? 'loading' : 'complete',
     collapsed: prev?.collapsed ?? false,
-    autoTag: prev?.autoTag && prev.url === url && !autoTag ? prev.autoTag : autoTag,
+    autoTag: preservePrevDomTag ? prev!.autoTag : autoTag,
     manualTag: prev?.manualTag ?? null,
     openedExternally:
       openedExternallyOverride !== undefined
@@ -336,35 +357,84 @@ async function ungroupChromeTab(tabId: number): Promise<void> {
   }
 }
 
-async function runDomTagging(tabId: number): Promise<void> {
+const domTagRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearDomTagRetry(tabId: number): void {
+  const timer = domTagRetryTimers.get(tabId);
+  if (timer) {
+    clearTimeout(timer);
+    domTagRetryTimers.delete(tabId);
+  }
+}
+
+async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
+  clearDomTagRetry(tabId);
   const node = state.tabs[tabId];
   if (!node || !isTrackableUrl(node.url) || node.discarded) return;
   if (node.manualTag) return;
 
   const candidates = getCandidateDomRules(node.url, node.title, state.settings.tagRules);
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) {
+    const fallback = evaluateTagRules(node.url, node.title, state.settings.tagRules);
+    if (
+      node.autoTag?.label !== fallback?.label ||
+      node.autoTag?.tone !== fallback?.tone ||
+      node.autoTag?.ruleId !== fallback?.ruleId
+    ) {
+      node.autoTag = fallback;
+      persistAndBroadcast();
+    }
+    return;
+  }
 
+  const expectedUrl = node.url;
   try {
-    const resp = (await chrome.tabs.sendMessage(tabId, {
-      type: 'EVAL_DOM_RULES',
-      rules: candidates,
-    })) as { matchedIds?: string[] } | undefined;
+    let resp: { matchedIds?: string[] } | undefined;
+    try {
+      resp = (await chrome.tabs.sendMessage(tabId, {
+        type: 'EVAL_DOM_RULES',
+        rules: candidates,
+      })) as { matchedIds?: string[] } | undefined;
+    } catch {
+      // Content script may not be injected into tabs that were already open before reload
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js'],
+      });
+      resp = (await chrome.tabs.sendMessage(tabId, {
+        type: 'EVAL_DOM_RULES',
+        rules: candidates,
+      })) as { matchedIds?: string[] } | undefined;
+    }
 
-    if (!resp?.matchedIds?.length) return;
+    if (!resp || !Array.isArray(resp.matchedIds)) return;
     const latest = state.tabs[tabId];
-    if (!latest || latest.manualTag) return;
+    if (!latest || latest.manualTag || latest.url !== expectedUrl) return;
 
     const matchedSet = new Set(resp.matchedIds);
     const evaluated = evaluateTagRules(latest.url, latest.title, state.settings.tagRules, matchedSet);
     if (
-      evaluated &&
-      (latest.autoTag?.label !== evaluated.label || latest.autoTag?.tone !== evaluated.tone)
+      latest.autoTag?.label !== evaluated?.label ||
+      latest.autoTag?.tone !== evaluated?.tone ||
+      latest.autoTag?.ruleId !== evaluated?.ruleId
     ) {
       latest.autoTag = evaluated;
       persistAndBroadcast();
       if (latest.workspaceId === null && state.settings.smartGroupEnabled) {
         await trySmartGroupUngrouped();
       }
+    }
+
+    // SPA pages (e.g. ONES detail dialog) may still be fetching/mounting DOM fields
+    if (resp.matchedIds.length === 0 && retryAttempt < 2) {
+      const delay = retryAttempt === 0 ? 800 : 1800;
+      const timer = setTimeout(() => {
+        domTagRetryTimers.delete(tabId);
+        if (state.tabs[tabId]?.url === expectedUrl) {
+          runDomTagging(tabId, retryAttempt + 1).catch(() => {});
+        }
+      }, delay);
+      domTagRetryTimers.set(tabId, timer);
     }
   } catch {
     // Content script may not be injected on restricted pages or still loading
@@ -373,6 +443,7 @@ async function runDomTagging(tabId: number): Promise<void> {
 
 async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean> {
   if (!state.settings.dedupEnabled || !isTrackableUrl(url)) return false;
+  if (pendingDuplicateContext !== null || skipDedupTabs.has(newTabId)) return false;
 
   const key = getCanonicalUrlKey(url, state.settings.dedupNormalizeUrl);
   if (!key) return false;
@@ -437,26 +508,44 @@ async function trySmartGroupUngrouped(
   const ungrouped = Object.values(state.tabs).filter((t) => t.workspaceId === null);
   if (ungrouped.length === 0) return 0;
 
-  const ruleById = new Map(state.settings.tagRules.map((r) => [r.id, r]));
+  const smartGroups = Array.isArray(state.settings.smartGroupRules)
+    ? state.settings.smartGroupRules
+    : deriveSmartGroupRulesFromTagRules(state.settings.tagRules);
+
+  const tagRuleIdToGroup = new Map<string, string>();
+  const tagLabelToGroup = new Map<string, string>();
+  const tagRuleById = new Map(state.settings.tagRules.map((r) => [r.id, r]));
+
+  for (const sg of smartGroups) {
+    if (!sg.enabled) continue;
+    const groupName = sg.name.trim();
+    if (!groupName) continue;
+    for (const ruleId of sg.tagRuleIds) {
+      if (!tagRuleIdToGroup.has(ruleId)) {
+        tagRuleIdToGroup.set(ruleId, groupName);
+      }
+      const tr = tagRuleById.get(ruleId);
+      if (tr?.name && !tagLabelToGroup.has(tr.name)) {
+        tagLabelToGroup.set(tr.name, groupName);
+      }
+    }
+  }
+
   const ruleBuckets = new Map<string, { groupName: string; tabs: TabNode[] }>();
   const unmatchedTabs: TabNode[] = [];
 
   for (const tab of ungrouped) {
     const tag = getEffectiveTag(tab);
-    const rule = tag
-      ? tag.ruleId
-        ? ruleById.get(tag.ruleId)
-        : state.settings.tagRules.find((r) => r.enabled && r.name === tag.label)
+    const groupName = tag
+      ? (tag.ruleId ? tagRuleIdToGroup.get(tag.ruleId) : undefined) ??
+        tagLabelToGroup.get(tag.label)
       : undefined;
 
-    if (rule && rule.enableSmartGroup) {
-      const groupName = (rule.smartGroupName || rule.name).trim();
-      if (groupName) {
-        const existingBucket = ruleBuckets.get(groupName) ?? { groupName, tabs: [] };
-        existingBucket.tabs.push(tab);
-        ruleBuckets.set(groupName, existingBucket);
-        continue;
-      }
+    if (groupName) {
+      const existingBucket = ruleBuckets.get(groupName) ?? { groupName, tabs: [] };
+      existingBucket.tabs.push(tab);
+      ruleBuckets.set(groupName, existingBucket);
+      continue;
     }
     unmatchedTabs.push(tab);
   }
@@ -628,6 +717,15 @@ async function syncWithBrowser(): Promise<void> {
     }
   }
   persistAndBroadcast(true);
+
+  // Re-evaluate DOM-based tags for already-open tabs after startup / extension reload
+  for (const node of Object.values(nextTabs)) {
+    if (!node.manualTag && !node.discarded && isTrackableUrl(node.url)) {
+      if (getCandidateDomRules(node.url, node.title, state.settings.tagRules).length > 0) {
+        runDomTagging(node.tabId).catch(() => {});
+      }
+    }
+  }
 }
 
 async function ensureInitialized(): Promise<void> {
@@ -701,6 +799,15 @@ chrome.tabs.onCreated.addListener(async (tab) => {
       const ws = findWorkspaceById(pending.workspaceId);
       if (ws) await syncTabsToChromeGroup(ws, [tab.id]);
     }
+    persistAndBroadcast();
+    return;
+  }
+
+  if (pendingDuplicateContext) {
+    markTabSkipDedup(tab.id);
+    const { workspaceId, parentTabId } = pendingDuplicateContext;
+    const node = tabFromChrome(tab, undefined, workspaceId, parentTabId, false);
+    state.tabs[tab.id] = node;
     persistAndBroadcast();
     return;
   }
@@ -807,6 +914,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await ensureInitialized();
+  clearDomTagRetry(tabId);
   const removed = state.tabs[tabId];
   if (!removed) return;
 
@@ -1226,6 +1334,65 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
+    case 'DUPLICATE_TAB': {
+      const source = state.tabs[msg.tabId];
+      if (!source) return { ok: false };
+
+      pendingDuplicateContext = {
+        sourceTabId: source.tabId,
+        workspaceId: source.workspaceId,
+        parentTabId: source.parentTabId,
+      };
+      try {
+        const duplicated = await chrome.tabs.duplicate(msg.tabId);
+        if (!duplicated || duplicated.id === undefined) return { ok: false };
+
+        markTabSkipDedup(duplicated.id);
+        const node = tabFromChrome(
+          duplicated,
+          state.tabs[duplicated.id],
+          source.workspaceId,
+          source.parentTabId,
+          false
+        );
+        if (source.manualTag) {
+          node.manualTag = { ...source.manualTag };
+        } else if (source.autoTag && node.url === source.url) {
+          node.autoTag = { ...source.autoTag };
+        }
+        state.tabs[duplicated.id] = node;
+
+        if (source.parentTabId !== null) {
+          positionSiblingOrder(
+            source.workspaceId,
+            source.parentTabId,
+            duplicated.id,
+            source.tabId,
+            'after'
+          );
+        }
+
+        if (source.workspaceId) {
+          const ws = findWorkspaceById(source.workspaceId);
+          if (ws) {
+            if (source.parentTabId === null && ws.rootOrder.length > 0) {
+              insertTabInRootOrder(ws, duplicated.id, source.tabId, 'after');
+            }
+            if (duplicated.groupId === undefined || duplicated.groupId === TAB_GROUP_NONE) {
+              await syncTabsToChromeGroup(ws, [duplicated.id]);
+            }
+          }
+        }
+
+        persistAndBroadcast(true);
+        return { ok: true, tabId: duplicated.id };
+      } catch {
+        return { ok: false };
+      } finally {
+        pendingDuplicateContext = null;
+      }
+    }
+
     case 'CLOSE_TAB': {
       const ids = msg.includeSubtree ? collectSubtreeIds(state.tabs, msg.tabId) : [msg.tabId];
       if (msg.includeSubtree) {
@@ -1625,7 +1792,11 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       if (!incoming || typeof incoming !== 'object') return { ok: false, error: '无效的备份文件' };
       if (Array.isArray(incoming.archives)) state.archives = incoming.archives;
       if (incoming.settings) {
-        state.settings = { ...state.settings, ...incoming.settings };
+        const merged = { ...state.settings, ...incoming.settings };
+        if (!Array.isArray(incoming.settings.smartGroupRules)) {
+          merged.smartGroupRules = deriveSmartGroupRulesFromTagRules(merged.tagRules);
+        }
+        state.settings = merged;
       }
       if (Array.isArray(incoming.workspaces)) {
         // Merge workspaces' todos & metadata without breaking active Chrome groups
@@ -1653,7 +1824,20 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'CONTENT_ROUTE_CHANGED' && sender.tab?.id) {
     ensureInitialized()
-      .then(() => runDomTagging(sender.tab!.id!))
+      .then(async () => {
+        const tabId = sender.tab!.id!;
+        const node = state.tabs[tabId];
+        if (node && typeof message.url === 'string' && message.url && node.url !== message.url) {
+          node.url = message.url;
+          if (!node.manualTag) {
+            node.autoTag = isTrackableUrl(node.url)
+              ? evaluateTagRules(node.url, node.title, state.settings.tagRules)
+              : null;
+          }
+          persistAndBroadcast();
+        }
+        await runDomTagging(tabId);
+      })
       .catch(() => {});
     return false;
   }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Globe,
   Loader2,
   Pencil,
@@ -545,6 +546,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
               onClick={() => sendMessage({ type: 'CREATE_CHILD_TAB', parentTabId: node.tabId })}
             >
               <Plus size={13} />
+            </button>
+            <button
+              className="icon-btn icon-btn-sm"
+              title="复制副本"
+              onClick={() => sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId })}
+            >
+              <Copy size={12} />
             </button>
             <button
               className="icon-btn icon-btn-sm"

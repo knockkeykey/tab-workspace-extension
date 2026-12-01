@@ -106,11 +106,18 @@ export interface TagRule {
   tone: TagTone;
   enabled: boolean;
   urlPattern: string; // regex or substring matched against URL
-  titlePattern?: string; // optional regex matched against page title
+  titlePattern?: string; // legacy optional regex matched against page title
   domSelector?: string; // optional CSS selector (empty => document.body.innerText)
   domTextPattern?: string; // optional regex matched against selected DOM text
-  enableSmartGroup: boolean;
-  smartGroupName?: string; // workspace name created by smart grouping (defaults to name)
+  enableSmartGroup?: boolean; // legacy field migrated to Settings.smartGroupRules
+  smartGroupName?: string; // legacy field migrated to Settings.smartGroupRules
+}
+
+export interface SmartGroupRule {
+  id: string;
+  name: string; // workspace name created when threshold is met
+  enabled: boolean;
+  tagRuleIds: string[]; // tag rules that belong to this smart group
 }
 
 export interface Settings {
@@ -122,6 +129,7 @@ export interface Settings {
   todoReminderEnabled: boolean;
   todoReminderLeadMinutes: number; // default 15
   tagRules: TagRule[];
+  smartGroupRules: SmartGroupRule[];
 }
 
 export interface AppState {
@@ -151,6 +159,7 @@ export type RuntimeMessage =
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }
+  | { type: 'DUPLICATE_TAB'; tabId: number }
   | { type: 'CLOSE_TAB'; tabId: number; includeSubtree?: boolean }
   | { type: 'TOGGLE_TAB_COLLAPSE'; tabId: number }
   | { type: 'SET_TAB_TAG'; tabId: number; tag: TagBadge | null }

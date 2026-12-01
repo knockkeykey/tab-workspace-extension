@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, Clock, Plus, Trash2 } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
 import type { TodoItem } from '../../shared/types';
+import { AppleDateTimePicker } from './AppleDateTimePicker';
 
 interface TodoListProps {
   workspaceId: string;
@@ -58,7 +59,7 @@ function presetTimestamp(kind: 'today' | 'tomorrow' | 'friday'): number {
 export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
   const [title, setTitle] = useState('');
   const [duePreset, setDuePreset] = useState<'none' | 'today' | 'tomorrow' | 'friday' | 'custom'>('none');
-  const [customDatetime, setCustomDatetime] = useState('');
+  const [customTimestamp, setCustomTimestamp] = useState<number | null>(null);
 
   const handleAdd = async () => {
     const trimmed = title.trim();
@@ -67,15 +68,14 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
     let dueAt: number | undefined;
     if (duePreset === 'today' || duePreset === 'tomorrow' || duePreset === 'friday') {
       dueAt = presetTimestamp(duePreset);
-    } else if (duePreset === 'custom' && customDatetime) {
-      const parsed = new Date(customDatetime).getTime();
-      if (!Number.isNaN(parsed)) dueAt = parsed;
+    } else if (duePreset === 'custom' && customTimestamp !== null) {
+      dueAt = customTimestamp;
     }
 
     await sendMessage({ type: 'ADD_TODO', workspaceId, title: trimmed, dueAt });
     setTitle('');
     setDuePreset('none');
-    setCustomDatetime('');
+    setCustomTimestamp(null);
   };
 
   const sorted = [...todos].sort((a, b) => {
@@ -157,30 +157,37 @@ export const TodoList: React.FC<TodoListProps> = ({ workspaceId, todos }) => {
 
         <div className="todo-quick-times">
           <button
+            type="button"
             className={`time-chip ${duePreset === 'today' ? 'active' : ''}`}
             onClick={() => setDuePreset(duePreset === 'today' ? 'none' : 'today')}
           >
             今天
           </button>
           <button
+            type="button"
             className={`time-chip ${duePreset === 'tomorrow' ? 'active' : ''}`}
             onClick={() => setDuePreset(duePreset === 'tomorrow' ? 'none' : 'tomorrow')}
           >
             明天
           </button>
           <button
+            type="button"
             className={`time-chip ${duePreset === 'friday' ? 'active' : ''}`}
             onClick={() => setDuePreset(duePreset === 'friday' ? 'none' : 'friday')}
           >
             本周五
           </button>
-          <input
-            type="datetime-local"
-            className="time-input-native"
-            value={customDatetime}
-            onChange={(e) => {
-              setCustomDatetime(e.target.value);
-              setDuePreset(e.target.value ? 'custom' : 'none');
+          <AppleDateTimePicker
+            value={customTimestamp}
+            seedTimestamp={
+              duePreset === 'today' || duePreset === 'tomorrow' || duePreset === 'friday'
+                ? presetTimestamp(duePreset)
+                : null
+            }
+            active={duePreset === 'custom'}
+            onChange={(ts) => {
+              setCustomTimestamp(ts);
+              setDuePreset(ts !== null ? 'custom' : 'none');
             }}
           />
         </div>

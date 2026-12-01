@@ -1,4 +1,8 @@
-import type { TagBadge, TagRule } from './types';
+import type { SmartGroupRule, TagBadge, TagRule } from './types';
+
+export const LEGACY_ONES_ISSUE_URL_PATTERN = 'ones\\.cn/.*issue/';
+export const ONES_ISSUE_URL_PATTERN = 'ones\\.cn/(?!.*[?&]isHideDialog=1(?:[&#]|$)).*issue/';
+export const ONES_ISSUE_TYPE_DOM_SELECTOR = '.base-task-detail-form a[href*="issueTypeUUID="]';
 
 export const DEFAULT_TAG_RULES: TagRule[] = [
   {
@@ -6,24 +10,27 @@ export const DEFAULT_TAG_RULES: TagRule[] = [
     name: 'ones-缺陷',
     tone: 'deep',
     enabled: true,
-    urlPattern: 'ones\\.cn/.*issue/',
-    titlePattern: '',
-    domSelector: '',
+    urlPattern: ONES_ISSUE_URL_PATTERN,
+    domSelector: ONES_ISSUE_TYPE_DOM_SELECTOR,
     domTextPattern: '(缺陷|Bug|BUG)',
-    enableSmartGroup: true,
-    smartGroupName: 'ONES',
+  },
+  {
+    id: 'rule-ones-subtask',
+    name: 'ones-子任务',
+    tone: 'medium',
+    enabled: true,
+    urlPattern: ONES_ISSUE_URL_PATTERN,
+    domSelector: ONES_ISSUE_TYPE_DOM_SELECTOR,
+    domTextPattern: '(子任务|Sub-?task)',
   },
   {
     id: 'rule-ones-req',
     name: 'ones-需求',
     tone: 'medium',
     enabled: true,
-    urlPattern: 'ones\\.cn/.*issue/',
-    titlePattern: '',
-    domSelector: '',
+    urlPattern: ONES_ISSUE_URL_PATTERN,
+    domSelector: ONES_ISSUE_TYPE_DOM_SELECTOR,
     domTextPattern: '(需求|任务|故事|Story|Task)',
-    enableSmartGroup: true,
-    smartGroupName: 'ONES',
   },
   {
     id: 'rule-ones-general',
@@ -31,11 +38,8 @@ export const DEFAULT_TAG_RULES: TagRule[] = [
     tone: 'soft',
     enabled: true,
     urlPattern: 'ones\\.cn',
-    titlePattern: '',
     domSelector: '',
     domTextPattern: '',
-    enableSmartGroup: true,
-    smartGroupName: 'ONES',
   },
   {
     id: 'rule-figma',
@@ -43,11 +47,8 @@ export const DEFAULT_TAG_RULES: TagRule[] = [
     tone: 'soft',
     enabled: true,
     urlPattern: 'figma\\.com/(design|file|proto|board)',
-    titlePattern: '',
     domSelector: '',
     domTextPattern: '',
-    enableSmartGroup: true,
-    smartGroupName: '设计稿',
   },
   {
     id: 'rule-gitlab',
@@ -55,11 +56,8 @@ export const DEFAULT_TAG_RULES: TagRule[] = [
     tone: 'medium',
     enabled: true,
     urlPattern: '(gitlab|github\\.com)',
-    titlePattern: '',
     domSelector: '',
     domTextPattern: '',
-    enableSmartGroup: true,
-    smartGroupName: '代码仓库',
   },
   {
     id: 'rule-bilibili',
@@ -67,13 +65,60 @@ export const DEFAULT_TAG_RULES: TagRule[] = [
     tone: 'subtle',
     enabled: true,
     urlPattern: 'bilibili\\.com',
-    titlePattern: '',
     domSelector: '',
     domTextPattern: '',
-    enableSmartGroup: true,
-    smartGroupName: '哔哩哔哩',
   },
 ];
+
+export const DEFAULT_SMART_GROUP_RULES: SmartGroupRule[] = [
+  {
+    id: 'sg-ones',
+    name: 'ONES',
+    enabled: true,
+    tagRuleIds: ['rule-ones-bug', 'rule-ones-subtask', 'rule-ones-req', 'rule-ones-general'],
+  },
+  {
+    id: 'sg-figma',
+    name: '设计稿',
+    enabled: true,
+    tagRuleIds: ['rule-figma'],
+  },
+  {
+    id: 'sg-code',
+    name: '代码仓库',
+    enabled: true,
+    tagRuleIds: ['rule-gitlab'],
+  },
+  {
+    id: 'sg-bilibili',
+    name: '哔哩哔哩',
+    enabled: true,
+    tagRuleIds: ['rule-bilibili'],
+  },
+];
+
+export function deriveSmartGroupRulesFromTagRules(rules: TagRule[]): SmartGroupRule[] {
+  const buckets = new Map<string, SmartGroupRule>();
+  for (const rule of rules) {
+    if (rule.enableSmartGroup === false) continue;
+    const groupName = (rule.smartGroupName || rule.name).trim();
+    if (!groupName) continue;
+    const existing = buckets.get(groupName);
+    if (existing) {
+      if (!existing.tagRuleIds.includes(rule.id)) {
+        existing.tagRuleIds.push(rule.id);
+      }
+    } else {
+      buckets.set(groupName, {
+        id: `sg_${buckets.size + 1}_${rule.id}`,
+        name: groupName,
+        enabled: true,
+        tagRuleIds: [rule.id],
+      });
+    }
+  }
+  return Array.from(buckets.values());
+}
 
 function testPattern(pattern: string | undefined, value: string): boolean {
   if (!pattern || !pattern.trim()) return true;

@@ -1,5 +1,74 @@
-import { DEFAULT_TAG_RULES } from './tagEngine';
-import type { AppState, Settings } from './types';
+import {
+  DEFAULT_SMART_GROUP_RULES,
+  DEFAULT_TAG_RULES,
+  deriveSmartGroupRulesFromTagRules,
+  LEGACY_ONES_ISSUE_URL_PATTERN,
+  ONES_ISSUE_TYPE_DOM_SELECTOR,
+  ONES_ISSUE_URL_PATTERN,
+} from './tagEngine';
+import type { AppState, Settings, SmartGroupRule, TagRule } from './types';
+
+function migrateTagRules(rules: TagRule[]): { rules: TagRule[]; insertedSubtask: boolean } {
+  const migrated = rules.map((rule) => {
+    if (
+      rule.id === 'rule-ones-bug' ||
+      rule.id === 'rule-ones-subtask' ||
+      rule.id === 'rule-ones-req'
+    ) {
+      const nextUrlPattern =
+        rule.urlPattern === LEGACY_ONES_ISSUE_URL_PATTERN
+          ? ONES_ISSUE_URL_PATTERN
+          : rule.urlPattern;
+      const nextDomSelector =
+        !rule.domSelector || !rule.domSelector.trim()
+          ? ONES_ISSUE_TYPE_DOM_SELECTOR
+          : rule.domSelector;
+      if (nextUrlPattern !== rule.urlPattern || nextDomSelector !== rule.domSelector) {
+        return { ...rule, urlPattern: nextUrlPattern, domSelector: nextDomSelector };
+      }
+    }
+    return rule;
+  });
+
+  // Insert default subtask rule before rule-ones-req for existing installations
+  let insertedSubtask = false;
+  if (!migrated.some((r) => r.id === 'rule-ones-subtask')) {
+    const defaultSubtask = DEFAULT_TAG_RULES.find((r) => r.id === 'rule-ones-subtask');
+    const reqIdx = migrated.findIndex((r) => r.id === 'rule-ones-req');
+    if (defaultSubtask && reqIdx !== -1) {
+      migrated.splice(reqIdx, 0, {
+        ...defaultSubtask,
+        enableSmartGroup: true,
+        smartGroupName: 'ONES',
+      });
+      insertedSubtask = true;
+    }
+  }
+
+  return { rules: migrated, insertedSubtask };
+}
+
+function migrateSmartGroupRules(
+  savedRules: SmartGroupRule[] | undefined,
+  migratedTagRules: TagRule[],
+  insertedSubtask: boolean
+): SmartGroupRule[] {
+  if (Array.isArray(savedRules)) {
+    if (insertedSubtask) {
+      return savedRules.map((sg) => {
+        if (
+          (sg.name === 'ONES' || sg.tagRuleIds.includes('rule-ones-bug')) &&
+          !sg.tagRuleIds.includes('rule-ones-subtask')
+        ) {
+          return { ...sg, tagRuleIds: [...sg.tagRuleIds, 'rule-ones-subtask'] };
+        }
+        return sg;
+      });
+    }
+    return savedRules;
+  }
+  return deriveSmartGroupRulesFromTagRules(migratedTagRules);
+}
 
 export const STORAGE_KEY = 'tabspace_state_v1';
 
@@ -13,6 +82,7 @@ export function createDefaultSettings(): Settings {
     todoReminderEnabled: true,
     todoReminderLeadMinutes: 15,
     tagRules: DEFAULT_TAG_RULES,
+    smartGroupRules: DEFAULT_SMART_GROUP_RULES,
   };
 }
 
@@ -32,6 +102,17 @@ export async function loadAppState(): Promise<AppState> {
   if (!saved) return createInitialState();
 
   const defaults = createInitialState();
+  const hasSavedTagRules = Array.isArray(saved.settings?.tagRules);
+  const { rules: tagRules, insertedSubtask } = hasSavedTagRules
+    ? migrateTagRules(saved.settings!.tagRules)
+    : { rules: defaults.settings.tagRules, insertedSubtask: false };
+
+  const smartGroupRules = hasSavedTagRules
+    ? migrateSmartGroupRules(saved.settings?.smartGroupRules, tagRules, insertedSubtask)
+    : Array.isArray(saved.settings?.smartGroupRules)
+      ? saved.settings!.smartGroupRules
+      : defaults.settings.smartGroupRules;
+
   return {
     version: 1,
     workspaces: Array.isArray(saved.workspaces)
@@ -46,9 +127,8 @@ export async function loadAppState(): Promise<AppState> {
     settings: {
       ...defaults.settings,
       ...(saved.settings ?? {}),
-      tagRules: Array.isArray(saved.settings?.tagRules)
-        ? saved.settings!.tagRules
-        : defaults.settings.tagRules,
+      tagRules,
+      smartGroupRules,
     },
   };
 }
