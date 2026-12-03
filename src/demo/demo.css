@@ -431,37 +431,41 @@
 }
 
 .size-1280x800 .promo-quick-drop-panel {
-  left: 360px;
-  top: 80px;
-  bottom: 80px;
+  left: 332px;
+  top: 48px;
+  bottom: auto;
+  height: 640px;
+  transform: scale(1.1);
+  transform-origin: top left;
 }
 
 .size-1280x800 .promo-drag-preview {
-  left: 568px;
-  top: 268px;
+  left: 561px;
+  top: 255px;
+  transform: scale(1.1) rotate(-4deg);
+  transform-origin: top left;
 }
 
 .size-1280x800 .center-single-panel:not(.promo-quick-drop-panel) {
-  left: 448px;
-  top: 140px;
-  bottom: 140px;
+  left: 413px;
+  top: 64px;
+  bottom: auto;
+  height: 570px;
+  transform: scale(1.18);
+  transform-origin: top left;
 }
 
 .size-1280x800 .center-chrome-window {
-  left: 296px;
-  top: 140px;
+  left: 255px;
+  top: 109px;
+  transform: scale(1.12);
+  transform-origin: top left;
 }
 
 .size-1280x800 .center-dual-todos {
   left: 288px;
   top: 136px;
   bottom: 136px;
-}
-
-.size-1280x800 .doodle-note-title {
-  max-width: 100%;
-  box-sizing: border-box;
-  white-space: normal;
 }
 
 /* Scene 3: Force reveal hover actions on active row */
@@ -905,6 +909,12 @@
 
 .promo-real-todos .promo-device-body {
   zoom: 0.85;
+}
+
+.promo-real-todos .todo-quick-times button,
+.promo-real-todos .time-chip-bound {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .promo-real-todos .sp-header,

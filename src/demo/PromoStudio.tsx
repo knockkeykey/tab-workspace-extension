@@ -113,7 +113,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
     notes: [
       {
         id: 'c2_chrome',
-        text: '浏览器分组 ＝ 侧边栏工作区',
+        text: '分组同步工作区',
         x: 24,
         y: 86,
         width: 288,
@@ -286,7 +286,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
     notes: [
       {
         id: 'c5_due',
-        text: '工作区专属待办 & 倒计时',
+        text: '工作区专属待办',
         sub: '',
         x: 24,
         y: 354,
@@ -302,16 +302,16 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       },
       {
         id: 'c5_quick',
-        text: '快捷倒计时与日程预设',
+        text: '快捷倒计时',
         sub: '',
         x: 24,
         y: 472,
         width: 292,
         rotate: 1,
         align: 'right',
-        targetSelector: '.center-todo-frame[data-theme="light"] .todo-add-form',
-        targetEdge: 'left',
-        targetOffset: [-6, 8],
+        targetSelector: '.center-todo-frame[data-theme="light"] .todo-quick-times .time-chip',
+        targetEdge: 'bottom',
+        targetOffset: [0, 4],
         fallbackTip: [376, 488],
         curveSign: 1,
         accent: 'blue',
@@ -341,7 +341,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
     notes: [
       {
         id: 'c6_drag',
-        text: '拖出原区域，快捷栏即展开',
+        text: '拖出原区域，展开快捷栏',
         x: 34, y: 244, width: 320, rotate: -2, align: 'right',
         targetSelector: '#tab-row-1005', targetEdge: 'left',
         targetOffset: [-4, 0], fallbackTip: [456, 320],
@@ -495,26 +495,20 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
   const scene = useMemo(() => {
     const selected = PROMO_SCENES.find((s) => s.id === sceneId) ?? PROMO_SCENES[0];
     if (canvasSize !== '1280x800') return selected;
-    if (sceneId !== 'quick-drop') {
-      return {
-        ...selected,
-        notes: selected.notes.map((note) => {
-          const x = Math.max(24, note.x - 60);
-          const width = sceneId === 'browser-groups' || sceneId === 'todos-themes'
-            ? (note.align === 'right' ? (sceneId === 'browser-groups' ? 248 : 232) : 230)
-            : Math.min(note.width, 1256 - x);
-          return { ...note, x, y: note.y + 120, width };
-        }),
-      };
-    }
     return {
       ...selected,
-      notes: selected.notes.map((note, index) => ({
-        ...note,
-        x: index === 0 ? 24 : 960,
-        y: [300, 130, 320, 550][index],
-        width: index === 0 ? 280 : 292,
-      })),
+      notes: selected.notes.map((note, index) => {
+        if (sceneId === 'todos-themes') {
+          return { ...note, x: note.align === 'right' ? 24 : 1026, y: note.y + 120, width: 230 };
+        }
+        if (sceneId === 'browser-groups') {
+          return { ...note, x: note.align === 'right' ? 24 : 1046, y: index === 0 ? 190 : 510, width: 210 };
+        }
+        if (sceneId === 'quick-drop') {
+          return { ...note, x: index === 0 ? 24 : 980, y: [300, 130, 320, 550][index], width: 276 };
+        }
+        return { ...note, x: note.align === 'right' ? 24 : 930, y: note.y + 120, width: 326 };
+      }),
     };
   }, [sceneId, canvasSize]);
 
@@ -1157,7 +1151,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       const d = `M ${sx} ${sy} Q ${cx} ${sy}, ${tx} ${ty}`;
                       const angle = Math.atan2(ty - sy, tx - cx) * 180 / Math.PI;
                       return (
-                        <g key={note.id} data-promo-arrow={note.id}>
+                        <g key={note.id} data-promo-arrow={note.id} data-promo-target={note.targetSelector}>
                           {secTip && (
                             <path
                               d={`M ${bracketX - 7} ${Math.min(tip[1], secTip[1]) - 10} H ${bracketX} V ${Math.max(tip[1], secTip[1]) + 10} H ${bracketX - 7}`}
@@ -1187,7 +1181,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       const prong1D = `M ${forkX} ${forkY} Q ${tip[0]} ${forkY + 6} ${tip[0]} ${tip[1]}`;
                       const prong2D = `M ${forkX} ${forkY} Q ${secTip[0]} ${forkY + 6} ${secTip[0]} ${secTip[1]}`;
                       return (
-                        <g key={note.id} data-promo-arrow={note.id}>
+                        <g key={note.id} data-promo-arrow={note.id} data-promo-target={note.targetSelector}>
                           <path
                             d={stemD}
                             fill="none"
@@ -1234,7 +1228,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       isTopNote
                     );
                     return (
-                      <g key={note.id} data-promo-arrow={note.id}>
+                      <g key={note.id} data-promo-arrow={note.id} data-promo-target={note.targetSelector}>
                         {/* Subtle anchor halo & dot right at the target control edge */}
                         <circle cx={tip[0]} cy={tip[1]} r="7" fill={strokeColor} opacity="0.16" />
                         <circle cx={tip[0]} cy={tip[1]} r="3.2" fill={strokeColor} />

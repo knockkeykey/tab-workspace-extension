@@ -1,0 +1,60 @@
+// Run with the dev server on port 5186: ego-browser nodejs < tests/promoLayout.browser.mjs
+const spaceName = 'TabSpace 1280x800 宣传图验收';
+const entry = (await listTaskSpaces()).find((space) => space.name === spaceName);
+const task = !entry ? await taskSpace(spaceName) : entry.ownership === 'user' ? await claimTaskSpace(entry.id) : await taskSpace(entry.id);
+const page = (await task.pages())[0] ?? await task.adopt((await task.tabs())[0].page);
+await page.goto('http://127.0.0.1:5186/demo.html');
+const failures = [];
+for (const size of ['1280×800', '1400×560']) {
+  await page.click(`loc=role:button[name="${size}"]`);
+  for (const name of ['01 树形与标签', '02 分组与工作区', '03 快捷操作与归档', '04 效率小组件', '05 工作区待办与双主题', '06 快速拖入工作区']) {
+    await page.click(`loc=role:button[name="${name}"]`);
+    await page.evaluate(async () => { await document.fonts.ready; });
+    // Anchor measurement runs after the scene's real components have committed.
+    await page.waitForTimeout(300);
+    const errors = await page.evaluate(() => {
+      const errors = [];
+      const canvas = document.querySelector('.promo-canvas');
+      const bounds = canvas.getBoundingClientRect();
+      const scale = bounds.width / canvas.offsetWidth;
+      if (canvas.classList.contains('size-1280x800')) {
+        const subject = canvas.querySelector('.center-single-panel,.center-chrome-window,.center-dual-todos');
+        const width = subject.getBoundingClientRect().width / scale;
+        const expectedWidth = canvas.classList.contains('scene-todos-themes') ? 712
+          : canvas.classList.contains('scene-browser-groups') ? 770.56
+          : canvas.classList.contains('scene-quick-drop') ? 616 : 453.12;
+        if (Math.abs(width - expectedWidth) > 2) errors.push(`Unexpected subject width: ${width.toFixed(1)}`);
+      }
+      for (const title of canvas.querySelectorAll('.doodle-note-title')) {
+        const text = title.textContent;
+        const fontSize = parseFloat(getComputedStyle(title).fontSize);
+        if (title.offsetHeight > fontSize * 1.8) errors.push(`Wrapped title: ${text}`);
+        if (title.scrollWidth > title.clientWidth + 1) errors.push(`Overflowing title: ${text}`);
+        const rect = title.getBoundingClientRect();
+        if (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom) errors.push(`Clipped title: ${text}`);
+      }
+      for (const arrow of canvas.querySelectorAll('[data-promo-arrow]')) {
+        const target = canvas.querySelector(arrow.dataset.promoTarget);
+        if (!target) { errors.push(`Missing target: ${arrow.dataset.promoArrow}`); continue; }
+        const path = arrow.querySelector('path');
+        const point = path.getPointAtLength(path.getTotalLength());
+        const x = bounds.left + point.x * scale;
+        const y = bounds.top + point.y * scale;
+        const rect = target.getBoundingClientRect();
+        const distance = Math.hypot(Math.max(rect.left - x, 0, x - rect.right), Math.max(rect.top - y, 0, y - rect.bottom)) / scale;
+        if (distance > 20) errors.push(`Arrow off target: ${arrow.dataset.promoArrow} (${distance.toFixed(1)}px)`);
+      }
+      if (canvas.classList.contains('scene-todos-themes')) {
+        for (const [id, text] of [['c5_due', '工作区专属待办'], ['c5_quick', '快捷倒计时']]) {
+          if (canvas.querySelector(`[data-promo-note="${id}"] .doodle-note-title`)?.textContent !== text) errors.push(`Incorrect copy: ${id}`);
+        }
+        const quick = canvas.querySelector('[data-promo-arrow="c5_quick"]');
+        if (!canvas.querySelector(quick?.dataset.promoTarget)?.matches('.todo-quick-times .time-chip')) errors.push('Quick countdown arrow must point to a preset button');
+      }
+      return errors;
+    });
+    console.log(size, name, errors.length ? errors : 'PASS');
+    failures.push(...errors.map((error) => `${size} ${name}: ${error}`));
+  }
+}
+if (failures.length) throw new Error(failures.join('\n'));
