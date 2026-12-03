@@ -191,7 +191,7 @@
 }
 
 .promo-bg-dot.active {
-  transform: scale(1.1);
+  transform: scale(1.17);
   box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #007aff;
 }
 
@@ -431,34 +431,34 @@
 }
 
 .size-1280x800 .promo-quick-drop-panel {
-  left: 332px;
-  top: 48px;
+  left: 312px;
+  top: 26px;
   bottom: auto;
   height: 640px;
-  transform: scale(1.1);
+  transform: scale(1.17);
   transform-origin: top left;
 }
 
 .size-1280x800 .promo-drag-preview {
-  left: 561px;
-  top: 255px;
-  transform: scale(1.1) rotate(-4deg);
+  left: 556px;
+  top: 246px;
+  transform: scale(1.17) rotate(-4deg);
   transform-origin: top left;
 }
 
 .size-1280x800 .center-single-panel:not(.promo-quick-drop-panel) {
-  left: 413px;
-  top: 64px;
+  left: 394px;
+  top: 35px;
   bottom: auto;
   height: 570px;
-  transform: scale(1.18);
+  transform: scale(1.28);
   transform-origin: top left;
 }
 
 .size-1280x800 .center-chrome-window {
-  left: 255px;
-  top: 109px;
-  transform: scale(1.12);
+  left: 227px;
+  top: 88px;
+  transform: scale(1.2);
   transform-origin: top left;
 }
 

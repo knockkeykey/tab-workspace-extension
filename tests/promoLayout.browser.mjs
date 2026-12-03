@@ -19,10 +19,16 @@ for (const size of ['1280×800', '1400×560']) {
       const scale = bounds.width / canvas.offsetWidth;
       if (canvas.classList.contains('size-1280x800')) {
         const subject = canvas.querySelector('.center-single-panel,.center-chrome-window,.center-dual-todos');
-        const width = subject.getBoundingClientRect().width / scale;
+        const subjectRect = subject.getBoundingClientRect();
+        const width = subjectRect.width / scale;
+        if (subjectRect.left < bounds.left || subjectRect.right > bounds.right || subjectRect.top < bounds.top || subjectRect.bottom > bounds.bottom) errors.push('Clipped subject');
+        for (const note of canvas.querySelectorAll('.doodle-note-title')) {
+          const r = note.getBoundingClientRect();
+          if (r.left < subjectRect.right && r.right > subjectRect.left && r.top < subjectRect.bottom && r.bottom > subjectRect.top) errors.push(`Title overlaps subject: ${note.textContent}`);
+        }
         const expectedWidth = canvas.classList.contains('scene-todos-themes') ? 712
-          : canvas.classList.contains('scene-browser-groups') ? 770.56
-          : canvas.classList.contains('scene-quick-drop') ? 616 : 453.12;
+          : canvas.classList.contains('scene-browser-groups') ? 825.6
+          : canvas.classList.contains('scene-quick-drop') ? 655.2 : 491.52;
         if (Math.abs(width - expectedWidth) > 2) errors.push(`Unexpected subject width: ${width.toFixed(1)}`);
       }
       for (const title of canvas.querySelectorAll('.doodle-note-title')) {

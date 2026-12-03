@@ -502,7 +502,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
           return { ...note, x: note.align === 'right' ? 24 : 1026, y: note.y + 120, width: 230 };
         }
         if (sceneId === 'browser-groups') {
-          return { ...note, x: note.align === 'right' ? 24 : 1046, y: index === 0 ? 190 : 510, width: 210 };
+          return { ...note, x: note.align === 'right' ? 24 : 1070, y: index === 0 ? 190 : 510, width: 186 };
         }
         if (sceneId === 'quick-drop') {
           return { ...note, x: index === 0 ? 24 : 980, y: [300, 130, 320, 550][index], width: 276 };
