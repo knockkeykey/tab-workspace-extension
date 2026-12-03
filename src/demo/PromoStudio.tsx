@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { toPng } from 'html-to-image';
+import { capturePromoPng } from './promoExport';
 import {
   Download,
   Eye,
@@ -17,7 +17,16 @@ import { App as SidePanelApp } from '../sidepanel/App';
 import { createDemoState, type PromoSceneId } from './demoData';
 import { DEMO_ICONS } from './demoIcons';
 
-export type PromoCanvasSize = '1400x560' | '1280x800';
+export type PromoCanvasSize = '440x280' | '1280x800' | '1400x560';
+const PROMO_DIMENSIONS = { '440x280': [440, 280], '1280x800': [1280, 800], '1400x560': [1400, 560] } as const;
+const COMPACT_HEADLINES: Record<PromoSceneId, [string, string]> = {
+  'tree-tags': ['标签成树', '工作有序'],
+  'browser-groups': ['分组同步', '一目了然'],
+  'workspace-actions': ['快捷操作', '轻松归档'],
+  widgets: ['常用工具', '触手可及'],
+  'todos-themes': ['工作待办', '尽在掌握'],
+  'quick-drop': ['轻松一拖', '即刻归位'],
+};
 export type PromoBgStyle = 'paper' | 'aurora' | 'slate' | 'mint';
 
 interface DoodleNote {
@@ -470,7 +479,6 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
   const [bgStyle, setBgStyle] = useState<PromoBgStyle>('paper');
   const [showDoodles, setShowDoodles] = useState(true);
   const [panelTheme, setPanelTheme] = useState<'light' | 'dark'>('light');
-  const [exportScale, setExportScale] = useState<1 | 2>(1);
   const [exporting, setExporting] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -512,7 +520,8 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     };
   }, [sceneId, canvasSize]);
 
-  const [canvasW, canvasH] = canvasSize === '1400x560' ? [1400, 560] : [1280, 800];
+  const [canvasW, canvasH] = PROMO_DIMENSIONS[canvasSize];
+  const compact = canvasSize === '440x280';
 
   const handleSelectScene = (id: PromoSceneId) => {
     setSceneId(id);
@@ -643,6 +652,9 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
       setSyncBridges([]);
     }
   }, [scene, canvasW, canvasH]);
+  // Batch export handlers outlive a scene render; always measure the current scene.
+  const measureAnchorsRef = useRef(measureAnchors);
+  measureAnchorsRef.current = measureAnchors;
 
   useLayoutEffect(() => {
     const raf = window.requestAnimationFrame(() => measureAnchors());
@@ -711,16 +723,10 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
 
   const captureCurrentCanvas = async (filename: string) => {
     if (!canvasRef.current) return;
-    const dataUrl = await toPng(canvasRef.current, {
-      width: canvasW,
-      height: canvasH,
-      pixelRatio: exportScale,
-      cacheBust: true,
-      style: {
-        transform: 'none',
-        transformOrigin: 'top left',
-      },
-    });
+    await document.fonts.ready;
+    measureAnchorsRef.current();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const dataUrl = await capturePromoPng(canvasRef.current, canvasW, canvasH);
     const a = document.createElement('a');
     a.download = filename;
     a.href = dataUrl;
@@ -734,9 +740,9 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     await new Promise((r) => window.setTimeout(r, 40));
     try {
       await captureCurrentCanvas(
-        `tabspace-${scene.order}-${scene.id}-${canvasW}x${canvasH}${exportScale === 2 ? '@2x' : ''}.png`
+        `tabspace-${scene.order}-${scene.id}-${canvasW}x${canvasH}.png`
       );
-      setStatusMsg(`已导出 ${canvasW * exportScale}×${canvasH * exportScale} PNG`);
+      setStatusMsg(`已导出 ${canvasW}×${canvasH} PNG`);
       window.setTimeout(() => setStatusMsg(''), 2800);
     } catch (err) {
       console.error('Export PNG failed:', err);
@@ -760,13 +766,13 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
         setBgStyle(item.defaultBg);
         await new Promise((r) => window.setTimeout(r, 320));
         await captureCurrentCanvas(
-          `tabspace-${item.order}-${item.id}-${canvasW}x${canvasH}${exportScale === 2 ? '@2x' : ''}.png`
+          `tabspace-${item.order}-${item.id}-${canvasW}x${canvasH}.png`
         );
         await new Promise((r) => window.setTimeout(r, 180));
       }
       setSceneId(prevScene);
       setBgStyle(prevBg);
-      setStatusMsg(`全部 ${PROMO_SCENES.length} 张 ${canvasW * exportScale}×${canvasH * exportScale} PNG 导出完成`);
+      setStatusMsg(`全部 ${PROMO_SCENES.length} 张 ${canvasW}×${canvasH} PNG 导出完成`);
       window.setTimeout(() => setStatusMsg(''), 3200);
     } catch (err) {
       console.error('Batch export failed:', err);
@@ -809,20 +815,12 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
           <div className="promo-toolbar-group">
             <span className="promo-tb-label">尺寸</span>
             <div className="promo-seg">
-              <button
-                type="button"
-                className={`promo-seg-btn ${canvasSize === '1400x560' ? 'active' : ''}`}
-                onClick={() => setCanvasSize('1400x560')}
-              >
-                1400×560
-              </button>
-              <button
-                type="button"
-                className={`promo-seg-btn ${canvasSize === '1280x800' ? 'active' : ''}`}
-                onClick={() => setCanvasSize('1280x800')}
-              >
-                1280×800
-              </button>
+              {(Object.keys(PROMO_DIMENSIONS) as PromoCanvasSize[]).map((size) => (
+                <button key={size} type="button" className={`promo-seg-btn ${canvasSize === size ? 'active' : ''}`}
+                  disabled={exporting} onClick={() => setCanvasSize(size)}>
+                  {size.replace('x', '×')}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -901,22 +899,6 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
 
           <div className="promo-toolbar-right">
             {statusMsg && <span className="promo-status">{statusMsg}</span>}
-            <div className="promo-seg">
-              <button
-                type="button"
-                className={`promo-seg-btn ${exportScale === 1 ? 'active' : ''}`}
-                onClick={() => setExportScale(1)}
-              >
-                1x
-              </button>
-              <button
-                type="button"
-                className={`promo-seg-btn ${exportScale === 2 ? 'active' : ''}`}
-                onClick={() => setExportScale(2)}
-              >
-                2x
-              </button>
-            </div>
             <button
               type="button"
               className="promo-export-btn"
@@ -972,6 +954,14 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
             }}
           >
             <div className="promo-bg-pattern" />
+            {compact && (
+              <div className="promo-compact-copy">
+                <div className="promo-compact-brand"><img src="/icons/icon-48.png" alt="" />TabSpace</div>
+                <h1>{COMPACT_HEADLINES[sceneId].map((line) => <span key={line}>{line}</span>)}</h1>
+                <p>浏览器工作区助手</p>
+                <span className="promo-compact-feature">{scene.label.slice(3)}</span>
+              </div>
+            )}
 
             {/* ==================== CENTERED CLEAN SUBJECT ==================== */}
             {scene.id === 'browser-groups' ? (
@@ -1101,7 +1091,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
             )}
 
             {/* ==================== Auto-Anchored + Draggable Handwritten Doodles ==================== */}
-            {showDoodles && (
+            {showDoodles && !compact && (
               <div className="promo-doodle-layer">
                 <svg
                   className="promo-doodle-svg"

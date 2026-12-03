@@ -5,7 +5,8 @@ const task = !entry ? await taskSpace(spaceName) : entry.ownership === 'user' ? 
 const page = (await task.pages())[0] ?? await task.adopt((await task.tabs())[0].page);
 await page.goto('http://127.0.0.1:5186/demo.html');
 const failures = [];
-for (const size of ['1280×800', '1400×560']) {
+if (await page.evaluate(() => [...document.querySelectorAll('button')].some(button => ['1x', '2x'].includes(button.textContent.trim())))) throw new Error('Export scale controls must be removed');
+for (const size of ['440×280', '1280×800', '1400×560']) {
   await page.click(`loc=role:button[name="${size}"]`);
   for (const name of ['01 树形与标签', '02 分组与工作区', '03 快捷操作与归档', '04 效率小组件', '05 工作区待办与双主题', '06 快速拖入工作区']) {
     await page.click(`loc=role:button[name="${name}"]`);
@@ -50,7 +51,16 @@ for (const size of ['1280×800', '1400×560']) {
         const distance = Math.hypot(Math.max(rect.left - x, 0, x - rect.right), Math.max(rect.top - y, 0, y - rect.bottom)) / scale;
         if (distance > 20) errors.push(`Arrow off target: ${arrow.dataset.promoArrow} (${distance.toFixed(1)}px)`);
       }
-      if (canvas.classList.contains('scene-todos-themes')) {
+      if (canvas.classList.contains('size-440x280')) {
+        const headline = canvas.querySelector('.promo-compact-copy h1');
+        if (!headline || headline.children.length !== 2) errors.push('Compact tile needs a readable headline');
+        for (const el of canvas.querySelectorAll('.promo-compact-copy, .center-single-panel, .center-chrome-window, .center-dual-todos')) {
+          const rect = el.getBoundingClientRect();
+          if (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom) errors.push('Clipped compact tile content');
+        }
+        if (canvas.querySelector('.promo-doodle-layer')) errors.push('Compact tile must not shrink large-canvas annotations');
+      }
+      if (canvas.classList.contains('scene-todos-themes') && !canvas.classList.contains('size-440x280')) {
         for (const [id, text] of [['c5_due', '工作区专属待办'], ['c5_quick', '快捷倒计时']]) {
           if (canvas.querySelector(`[data-promo-note="${id}"] .doodle-note-title`)?.textContent !== text) errors.push(`Incorrect copy: ${id}`);
         }

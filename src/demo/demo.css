@@ -533,6 +533,7 @@
 .promo-device-chrome .dot.g { background: #28c840; }
 
 .promo-device-title {
+  white-space: nowrap;
   margin-left: 6px;
   font-size: 11px;
   font-weight: 600;
@@ -1274,4 +1275,52 @@
 .promo-canvas.is-exporting .doodle-drag-handle,
 .promo-canvas.is-exporting .doodle-tip-handle {
   display: none !important;
+}
+
+/* Keep small UI text legible at the store's fixed output dimensions. */
+.promo-canvas .tab-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.promo-canvas .ungrouped-title,
+.promo-canvas .sedentary-today-badge {
+  white-space: nowrap;
+}
+
+/* A dedicated store tile: readable headline plus a cropped product preview. */
+.size-440x280 .promo-compact-copy {
+  position: absolute;
+  inset: 20px auto 20px 20px;
+  width: 164px;
+  z-index: 6;
+  color: #1d1d1f;
+}
+.promo-compact-brand { display: flex; align-items: center; gap: 7px; font-size: 16px; font-weight: 700; }
+.promo-compact-brand img { width: 24px; height: 24px; }
+.promo-compact-copy h1 { margin: 35px 0 16px; font-size: 30px; line-height: 1.3; letter-spacing: -1px; }
+.promo-compact-copy h1 span { display: block; white-space: nowrap; }
+.promo-compact-copy p { margin: 0 0 8px; font-size: 13px; font-weight: 500; }
+.promo-compact-feature { font-size: 11px; color: #52525b; }
+.size-440x280.bg-slate .promo-compact-copy { color: #fff; }
+.size-440x280.bg-slate .promo-compact-feature { color: #cbd5e1; }
+.size-440x280 .center-single-panel {
+  left: 198px; top: 20px; bottom: auto; height: 430px;
+  transform: scale(0.57); transform-origin: top left;
+}
+.size-440x280 .center-chrome-window {
+  left: 183px; top: 54px;
+  transform: scale(0.36); transform-origin: top left;
+}
+.size-440x280 .center-dual-todos {
+  left: 206px; top: 80px; bottom: auto; height: 528px;
+  transform: scale(0.31); transform-origin: top left;
+}
+.size-440x280 .promo-quick-drop-panel {
+  left: 194px; top: 22px; height: 560px;
+  transform: scale(0.42); transform-origin: top left;
+}
+.size-440x280 .promo-drag-preview {
+  left: 236px; top: 110px;
+  transform: scale(0.55) rotate(-4deg); transform-origin: top left;
 }
