@@ -441,6 +441,29 @@
   top: 268px;
 }
 
+.size-1280x800 .center-single-panel:not(.promo-quick-drop-panel) {
+  left: 448px;
+  top: 140px;
+  bottom: 140px;
+}
+
+.size-1280x800 .center-chrome-window {
+  left: 296px;
+  top: 140px;
+}
+
+.size-1280x800 .center-dual-todos {
+  left: 288px;
+  top: 136px;
+  bottom: 136px;
+}
+
+.size-1280x800 .doodle-note-title {
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+}
+
 /* Scene 3: Force reveal hover actions on active row */
 .promo-reveal-row-actions #tab-row-1001 {
   background: rgba(0, 122, 255, 0.12);

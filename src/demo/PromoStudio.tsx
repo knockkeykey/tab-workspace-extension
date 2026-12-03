@@ -466,7 +466,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
   }, []);
 
   const [sceneId, setSceneId] = useState<PromoSceneId>(initialScene);
-  const [canvasSize, setCanvasSize] = useState<PromoCanvasSize>('1400x560');
+  const [canvasSize, setCanvasSize] = useState<PromoCanvasSize>('1280x800');
   const [bgStyle, setBgStyle] = useState<PromoBgStyle>('paper');
   const [showDoodles, setShowDoodles] = useState(true);
   const [panelTheme, setPanelTheme] = useState<'light' | 'dark'>('light');
@@ -494,7 +494,19 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
 
   const scene = useMemo(() => {
     const selected = PROMO_SCENES.find((s) => s.id === sceneId) ?? PROMO_SCENES[0];
-    if (sceneId !== 'quick-drop' || canvasSize !== '1280x800') return selected;
+    if (canvasSize !== '1280x800') return selected;
+    if (sceneId !== 'quick-drop') {
+      return {
+        ...selected,
+        notes: selected.notes.map((note) => {
+          const x = Math.max(24, note.x - 60);
+          const width = sceneId === 'browser-groups' || sceneId === 'todos-themes'
+            ? (note.align === 'right' ? (sceneId === 'browser-groups' ? 248 : 232) : 230)
+            : Math.min(note.width, 1256 - x);
+          return { ...note, x, y: note.y + 120, width };
+        }),
+      };
+    }
     return {
       ...selected,
       notes: selected.notes.map((note, index) => ({
@@ -1095,7 +1107,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
             )}
 
             {/* ==================== Auto-Anchored + Draggable Handwritten Doodles ==================== */}
-            {showDoodles && (canvasSize === '1400x560' || sceneId === 'quick-drop') && (
+            {showDoodles && (
               <div className="promo-doodle-layer">
                 <svg
                   className="promo-doodle-svg"
