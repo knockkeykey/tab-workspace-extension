@@ -545,7 +545,32 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     return () => window.removeEventListener('resize', updateScale);
   }, [canvasW, canvasH, chromeHidden]);
 
-  const primaryState = useMemo(() => createDemoState(sceneId, panelTheme), [sceneId, panelTheme]);
+  const primaryState = useMemo(() => {
+    const state = createDemoState(sceneId, panelTheme);
+    if (!compact || sceneId !== 'tree-tags') return state;
+    const workspace = state.workspaces.find((item) => item.id === 'ws_dev')!;
+    state.workspaces = [workspace];
+    state.panelOrder = [{ kind: 'workspace', id: workspace.id }];
+    state.tabs = Object.fromEntries(Object.entries(state.tabs).filter(([, tab]) => tab.workspaceId === workspace.id));
+    state.tabs[1006] = {
+      ...state.tabs[1005], tabId: 1006, order: 5,
+      title: 'v2.0 发布计划 · Notion', url: 'https://www.notion.so/tabspace-release',
+      favIconUrl: DEMO_ICONS.notion, autoTag: { label: '计划', tone: 'soft' },
+    };
+    state.tabs[1007] = {
+      ...state.tabs[1006], tabId: 1007, parentTabId: 1006, order: 6,
+      title: '上线验收清单 · GitHub', url: 'https://github.com/tabspace/extension/issues/152',
+      favIconUrl: DEMO_ICONS.github, autoTag: { label: '清单', tone: 'medium' },
+    };
+    state.tabs[1008] = {
+      ...state.tabs[1005], tabId: 1008, order: 7,
+      title: '性能优化指南 · MDN', url: 'https://developer.mozilla.org/zh-CN/docs/Web/Performance',
+      favIconUrl: DEMO_ICONS.mdn, autoTag: { label: '文档', tone: 'subtle' },
+    };
+    workspace.rootOrder.splice(1, 0, { kind: 'tab', tabId: 1006 });
+    workspace.rootOrder.push({ kind: 'tab', tabId: 1008 });
+    return state;
+  }, [sceneId, panelTheme, compact]);
   const todosLightState = useMemo(() => createDemoState('todos-themes', 'light'), []);
   const todosDarkState = useMemo(() => createDemoState('todos-themes', 'dark'), []);
   const isDarkBg = bgStyle === 'slate';

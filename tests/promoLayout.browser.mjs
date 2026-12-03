@@ -59,6 +59,16 @@ for (const size of ['440×280', '1280×800', '1400×560']) {
           if (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom) errors.push('Clipped compact tile content');
         }
         if (canvas.querySelector('.promo-doodle-layer')) errors.push('Compact tile must not shrink large-canvas annotations');
+        if (canvas.classList.contains('scene-tree-tags')) {
+          if (canvas.querySelectorAll('.ws-card').length !== 1 || !canvas.querySelector('#ws-card-ws_dev')) errors.push('Compact tree must show only the product workspace');
+          if (canvas.querySelectorAll('.tab-row').length !== 8) errors.push('Compact tree must show eight tabs');
+          if (canvas.querySelectorAll('.tree-list > .tree-branch').length !== 4) errors.push('Compact tree must show four top-level tabs');
+          const frame = canvas.querySelector('.promo-device-frame').getBoundingClientRect();
+          for (const tab of canvas.querySelectorAll('.tab-row')) {
+            const rect = tab.getBoundingClientRect();
+            if (rect.bottom > frame.bottom - 2 || rect.top < frame.top) errors.push(`Clipped compact tab: ${tab.textContent}`);
+          }
+        }
       }
       if (canvas.classList.contains('scene-todos-themes') && !canvas.classList.contains('size-440x280')) {
         for (const [id, text] of [['c5_due', '工作区专属待办'], ['c5_quick', '快捷倒计时']]) {

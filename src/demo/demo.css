@@ -1324,3 +1324,7 @@
   left: 236px; top: 110px;
   transform: scale(0.55) rotate(-4deg); transform-origin: top left;
 }
+
+.size-440x280.scene-tree-tags .tab-row {
+  height: 26px;
+}
