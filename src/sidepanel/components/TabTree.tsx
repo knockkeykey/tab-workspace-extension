@@ -374,6 +374,10 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const tag = getEffectiveTag(node);
     const isLocated = locatedTabId === node.tabId;
     const isEditingTag = editingTagTabId === node.tabId;
+    const previewLabel = tagInput.trim();
+    const displayedTag = isEditingTag
+      ? (previewLabel ? { label: previewLabel, tone: tagTone } : node.autoTag)
+      : tag;
 
     const activeTabDrop =
       dropTarget?.kind === 'tab' && dropTarget.tabId === node.tabId ? dropTarget : null;
@@ -575,10 +579,10 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </span>
           )}
 
-          {tag && (
+          {displayedTag && (
             <span className="tab-tag-wrap">
-              <span className="tag-pill" data-tone={tag.tone} title={tag.label}>
-                {tag.label}
+              <span className="tag-pill" data-tone={displayedTag.tone} title={displayedTag.label}>
+                {displayedTag.label}
               </span>
             </span>
           )}
@@ -629,6 +633,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             >
               <input
                 className="tag-input"
+                aria-label="标签名称"
                 autoFocus
                 placeholder="输入标签名（留空恢复自动）"
                 value={tagInput}
@@ -638,12 +643,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
                   if (e.key === 'Escape') setEditingTagTabId(null);
                 }}
               />
-              <div className="tone-row">
+              <div className="tone-row" role="group" aria-label="标签色阶">
                 {TONES.map((t) => (
                   <button
                     key={t.id}
                     className={`tone-btn tag-pill ${tagTone === t.id ? 'selected' : ''}`}
                     data-tone={t.id}
+                    aria-pressed={tagTone === t.id}
                     onClick={() => setTagTone(t.id)}
                   >
                     {t.label}
@@ -660,7 +666,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 >
                   清除手动
                 </button>
-                <div style={{ display: 'flex', gap: 4 }}>
+                <div className="tag-editor-actions">
                   <button
                     className="btn-ghost-xs"
                     onClick={() => setEditingTagTabId(null)}

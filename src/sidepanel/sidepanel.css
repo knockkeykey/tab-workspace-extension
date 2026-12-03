@@ -662,12 +662,21 @@
 }
 
 .tab-row:hover .tab-hover-actions,
+.tab-row:focus-within .tab-hover-actions,
 .tab-row.has-popover .tab-hover-actions {
   display: flex;
 }
 
-.tab-row:hover .tab-tag-wrap {
-  display: none;
+.tab-tag-wrap {
+  order: 1;
+  flex-shrink: 0;
+  max-width: min(96px, 28%);
+  min-width: 0;
+}
+
+.tab-tag-wrap > .tag-pill {
+  display: block;
+  max-width: 100%;
 }
 
 /* Popover menus */
@@ -739,15 +748,18 @@
 
 /* Tag Editor Popover */
 .tag-editor {
-  padding: 8px;
-  width: 210px;
+  padding: 10px;
+  width: 224px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
+  cursor: default;
 }
 
 .tag-input {
   width: 100%;
+  min-width: 0;
+  height: 30px;
   padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
@@ -758,30 +770,51 @@
 
 .tag-input:focus {
   border-color: var(--ws-accent);
+  outline: 2px solid var(--ws-active-bg);
+  outline-offset: 1px;
 }
 
 .tone-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  gap: 6px;
 }
 
-.tone-btn {
-  padding: 3px 0;
+.tone-btn.tag-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: none;
+  height: 28px;
+  padding: 0 4px;
   border-radius: 6px;
   font-size: 11px;
   text-align: center;
   border: 1px solid transparent;
 }
 
-.tone-btn.selected {
-  border-color: var(--text-primary);
+.tone-btn.selected,
+.tone-btn:focus-visible {
+  outline: 1.5px solid var(--text-primary);
+  outline-offset: 2px;
 }
 
 .tag-editor-footer {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.tag-editor-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.tag-editor-footer button {
+  min-height: 28px;
+  white-space: nowrap;
 }
 
 .btn-primary-xs {
