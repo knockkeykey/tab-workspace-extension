@@ -1,12 +1,14 @@
 import { DEMO_ICONS } from './demoIcons';
-import type { AppState, ThemeMode } from '../shared/types';
+import type { AppState, SedentaryDailyStat, ThemeMode } from '../shared/types';
+import { getRecentDateKeys } from '../shared/widgets';
 
 export type PromoSceneId =
   | 'tree-tags'
   | 'browser-groups'
   | 'workspace-actions'
   | 'widgets'
-  | 'todos-themes';
+  | 'todos-themes'
+  | 'quick-drop';
 
 export type DemoPresetId = 'overview' | PromoSceneId;
 
@@ -19,6 +21,15 @@ export function createDemoState(
   const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
     today.getDate()
   ).padStart(2, '0')}`;
+
+  const recent7 = getRecentDateKeys(7, now);
+  const demoStandUps = [5, 7, 6, 8, 5, 6, 4];
+  const demoLongestMins = [48, 42, 51, 45, 55, 44, 46];
+  const demoDailyStats: SedentaryDailyStat[] = recent7.map((date, idx) => ({
+    date,
+    standUps: demoStandUps[idx] ?? 5,
+    longestSitMs: (demoLongestMins[idx] ?? 45) * 60_000,
+  }));
 
   // ==================== Scene 4: Widgets Showcase ====================
   if (preset === 'widgets') {
@@ -46,26 +57,22 @@ export function createDemoState(
           updatedAt: now - 1000,
         },
         {
-          id: 'wgt_pomodoro',
-          type: 'pomodoro',
-          name: '深度专注',
-          color: 'orange',
+          id: 'wgt_sedentary',
+          type: 'sedentary',
+          name: '久坐提醒',
+          color: 'green',
           config: {
-            focusMinutes: 25,
-            shortBreakMinutes: 5,
-            longBreakMinutes: 15,
-            longBreakInterval: 4,
-            soundEnabled: true,
-            autoStartNext: false,
+            intervalMinutes: 45,
+            soundEnabled: false,
           },
           runtime: {
-            phase: 'focus',
             status: 'running',
-            remainingMs: 18 * 60_000 + 42_000,
-            endAt: now + 18 * 60_000 + 42_000,
-            completedToday: 3,
-            completedDate: todayStr,
-            cycleCount: 1,
+            startedAt: now - 16 * 60_000 - 18_000,
+            dueAt: now + 28 * 60_000 + 42_000,
+            startedDate: todayStr,
+            overdueAlertCount: 0,
+            nextReminderAt: now + 28 * 60_000 + 42_000,
+            dailyStats: demoDailyStats,
           },
           createdAt: now - 86400_000,
           updatedAt: now - 1000,
@@ -73,7 +80,7 @@ export function createDemoState(
       ],
       panelOrder: [
         { kind: 'widget', id: 'wgt_quicklinks' },
-        { kind: 'widget', id: 'wgt_pomodoro' },
+        { kind: 'widget', id: 'wgt_sedentary' },
       ],
       tabs: {},
       archives: [],
@@ -98,6 +105,7 @@ export function createDemoState(
   const isActions = preset === 'workspace-actions';
   const isTodos = preset === 'todos-themes';
   const isOverview = preset === 'overview';
+  const isQuickDrop = preset === 'quick-drop';
 
   const endOfToday = new Date(
     today.getFullYear(),
@@ -115,6 +123,7 @@ export function createDemoState(
       id: 'ws_dev',
       name: '产品研发 · v2.0',
       color: 'blue',
+      windowId: 1,
       chromeGroupId: 101,
       collapsed: false,
       activeTab: isTodos ? 'todos' : 'tree',
@@ -180,6 +189,7 @@ export function createDemoState(
       id: 'ws_ai',
       name: 'AI 与技术调研',
       color: 'purple',
+      windowId: 1,
       chromeGroupId: 102,
       collapsed: isTodos || isBrowserGroups,
       activeTab: 'tree',
@@ -216,11 +226,12 @@ export function createDemoState(
     },
   ];
 
-  if (isBrowserGroups || isOverview || isTodos) {
+  if (isBrowserGroups || isOverview || isTodos || isQuickDrop) {
     workspaces.push({
       id: 'ws_reading',
       name: '灵感与阅读',
       color: 'teal',
+      windowId: 1,
       chromeGroupId: 103,
       collapsed: true,
       activeTab: 'tree',
@@ -262,26 +273,22 @@ export function createDemoState(
         updatedAt: now - 1000,
       },
       {
-        id: 'wgt_pomodoro',
-        type: 'pomodoro',
-        name: '深度专注',
-        color: 'orange',
+        id: 'wgt_sedentary',
+        type: 'sedentary',
+        name: '久坐提醒',
+        color: 'green',
         config: {
-          focusMinutes: 25,
-          shortBreakMinutes: 5,
-          longBreakMinutes: 15,
-          longBreakInterval: 4,
+          intervalMinutes: 45,
           soundEnabled: false,
-          autoStartNext: false,
         },
         runtime: {
-          phase: 'focus',
-          status: 'paused',
-          remainingMs: 18 * 60_000 + 42_000,
-          endAt: null,
-          completedToday: 3,
-          completedDate: todayStr,
-          cycleCount: 1,
+          status: 'running',
+          startedAt: now - 16 * 60_000 - 18_000,
+          dueAt: now + 28 * 60_000 + 42_000,
+          startedDate: todayStr,
+          overdueAlertCount: 0,
+          nextReminderAt: now + 28 * 60_000 + 42_000,
+          dailyStats: demoDailyStats,
         },
         createdAt: now - 86400_000,
         updatedAt: now - 1000,
@@ -294,7 +301,7 @@ export function createDemoState(
         { kind: 'widget', id: 'wgt_quicklinks' },
         { kind: 'workspace', id: 'ws_dev' },
         { kind: 'workspace', id: 'ws_ai' },
-        { kind: 'widget', id: 'wgt_pomodoro' },
+        { kind: 'widget', id: 'wgt_sedentary' },
         { kind: 'workspace', id: 'ws_reading' },
       ]
     : workspaces.map((w) => ({ kind: 'workspace' as const, id: w.id }));
@@ -526,7 +533,7 @@ export function createDemoState(
     };
   }
 
-  if (isBrowserGroups || isOverview || isTodos) {
+  if (isBrowserGroups || isOverview || isTodos || isQuickDrop) {
     tabs[3001] = {
       tabId: 3001,
       windowId: 1,

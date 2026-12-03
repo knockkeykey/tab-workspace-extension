@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowRightLeft,
   ChevronDown,
   ChevronRight,
   LayoutGrid,
@@ -24,6 +25,10 @@ interface WorkspaceCardProps {
   workspace: Workspace;
   tabs: TabNode[];
   totalTabCount?: number;
+  currentWindowId?: number | null;
+  windowBadge?: string;
+  windowLabelMap?: Map<number, string>;
+  showTabWindowBadges?: boolean;
   locatedTabId: number | null;
   locatedWorkspaceId: string | null;
   draggedTabId: number | null;
@@ -35,6 +40,7 @@ interface WorkspaceCardProps {
   hideDividers?: boolean;
   forceActiveTab?: 'tree' | 'todos';
   forceMenuOpen?: boolean;
+  onMoveToCurrentWindow?: () => void;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
   onDragStartDivider: (workspaceId: string, dividerId: string) => void;
@@ -55,6 +61,10 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   workspace,
   tabs,
   totalTabCount,
+  currentWindowId = null,
+  windowBadge,
+  windowLabelMap,
+  showTabWindowBadges = false,
   locatedTabId,
   locatedWorkspaceId,
   draggedTabId,
@@ -66,6 +76,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   hideDividers = false,
   forceActiveTab,
   forceMenuOpen = false,
+  onMoveToCurrentWindow,
   onDragStartTab,
   onDragEndTab,
   onDragStartDivider,
@@ -79,6 +90,10 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDissolve, setConfirmDissolve] = useState(false);
+  const [dissolveCloseTabs, setDissolveCloseTabs] = useState(true);
+  const [dissolveBusy, setDissolveBusy] = useState(false);
+  const [dissolveError, setDissolveError] = useState<string | null>(null);
+  const dissolveLock = useRef(false);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(workspace.name);
   const [dragOverCard, setDragOverCard] = useState(false);
@@ -289,6 +304,11 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             </span>
           )}
           <span className="ws-count">{countLabel}</span>
+          {windowBadge && (
+            <span className="ws-window-badge" title={`位于 ${windowBadge}`}>
+              {windowBadge}
+            </span>
+          )}
         </div>
 
         <div className="ws-header-right" ref={menuRef}>
@@ -355,6 +375,18 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                 <SeparatorHorizontal size={13} />
                 添加分隔线
               </button>
+              {onMoveToCurrentWindow && (
+                <button
+                  className="popover-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onMoveToCurrentWindow();
+                  }}
+                >
+                  <ArrowRightLeft size={13} />
+                  移至当前窗口
+                </button>
+              )}
               <button
                 className="popover-item"
                 onClick={() => {
@@ -369,19 +401,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                 className="popover-item danger"
                 onClick={() => {
                   setMenuOpen(false);
-                  if (tabs.length === 0 && workspace.todos.length === 0) {
-                    sendMessage({
-                      type: 'DELETE_WORKSPACE',
-                      workspaceId: workspace.id,
-                      closeTabs: false,
-                    });
-                  } else {
-                    setConfirmDissolve(true);
-                  }
+                  setDissolveCloseTabs(true);
+                  setDissolveError(null);
+                  setConfirmDissolve(true);
                 }}
               >
                 <Trash2 size={13} />
-                解散工作区（保留标签）
+                解散工作区
               </button>
             </div>
           )}
@@ -427,6 +453,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                 <TabTree
                   rows={rows}
                   workspaceId={workspace.id}
+                  currentWindowId={currentWindowId}
+                  windowLabelMap={windowLabelMap}
+                  showWindowBadge={showTabWindowBadges}
                   locatedTabId={locatedTabId}
                   draggedTabId={draggedTabId}
                   draggedDivider={draggedDivider}
@@ -452,38 +481,65 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
       {confirmDissolve && (
         <div
           className="confirm-overlay"
-          onClick={() => setConfirmDissolve(false)}
+          onClick={() => { if (!dissolveLock.current) setConfirmDissolve(false); }}
         >
           <div
             className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`解散工作区：${workspace.name}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="confirm-title">确定解散「{workspace.name}」？</div>
             <div className="confirm-desc">
-              {tabs.length > 0 && `当前包含 ${tabs.length} 个标签页（将保留并移至未分组）`}
-              {tabs.length > 0 && workspace.todos.length > 0 && '，'}
-              {workspace.todos.length > 0 && `${workspace.todos.length} 条待办将被清空`}
-              。此操作无法撤销。
+              当前包含 {tabs.length} 个标签页。
+              {workspace.todos.length > 0 && `解散后 ${workspace.todos.length} 条待办将被清空。`}
+              请选择标签页的处理方式。
             </div>
+            <div className="dissolve-options" role="radiogroup" aria-label="标签页处理方式">
+              <label className="dissolve-option">
+                <input type="radio" name={`dissolve-${workspace.id}`} checked={dissolveCloseTabs}
+                  disabled={dissolveBusy} onChange={() => setDissolveCloseTabs(true)} />
+                <span>删除工作区并关闭标签<small>同时关闭工作区中的全部 {tabs.length} 个浏览器标签页。</small></span>
+              </label>
+              <label className="dissolve-option">
+                <input type="radio" name={`dissolve-${workspace.id}`} checked={!dissolveCloseTabs}
+                  disabled={dissolveBusy} onChange={() => setDissolveCloseTabs(false)} />
+                <span>删除工作区，保留标签<small>标签页移至当前所在窗口的未分组中，保持打开。</small></span>
+              </label>
+            </div>
+            {dissolveError && <div className="confirm-desc" role="alert">{dissolveError}</div>}
             <div className="confirm-actions">
               <button
                 className="confirm-btn-cancel"
+                disabled={dissolveBusy}
                 onClick={() => setConfirmDissolve(false)}
               >
                 取消
               </button>
               <button
                 className="confirm-btn-danger"
-                onClick={() => {
-                  setConfirmDissolve(false);
-                  sendMessage({
-                    type: 'DELETE_WORKSPACE',
-                    workspaceId: workspace.id,
-                    closeTabs: false,
-                  });
+                disabled={dissolveBusy}
+                onClick={async () => {
+                  if (dissolveLock.current) return;
+                  dissolveLock.current = true;
+                  setDissolveBusy(true);
+                  setDissolveError(null);
+                  try {
+                    const result = await sendMessage<{ ok: boolean }>({
+                      type: 'DELETE_WORKSPACE', workspaceId: workspace.id, closeTabs: dissolveCloseTabs,
+                    });
+                    if (!result?.ok) throw new Error('dissolve failed');
+                    setConfirmDissolve(false);
+                  } catch {
+                    setDissolveError('解散未完成，请检查标签页后重试。');
+                  } finally {
+                    dissolveLock.current = false;
+                    setDissolveBusy(false);
+                  }
                 }}
               >
-                确认解散
+                {dissolveBusy ? '正在解散…' : dissolveCloseTabs ? '删除并关闭标签' : '删除并保留标签'}
               </button>
             </div>
           </div>

@@ -3,6 +3,7 @@ import {
   getColorSpec,
   pickNextWorkspaceColor,
 } from '../shared/colors';
+import { planSmartOrganize } from '../shared/smartOrganize';
 import { createInitialState, loadAppState, saveAppState } from '../shared/storage';
 import {
   deriveSmartGroupRulesFromTagRules,
@@ -25,16 +26,16 @@ import type {
   BroadcastEvent,
   PanelItemRef,
   PanelWidget,
-  PomodoroConfig,
-  PomodoroPhase,
-  PomodoroWidget,
   QuickLinkItem,
   QuickLinksConfig,
   RuntimeMessage,
+  SedentaryConfig,
+  SedentaryWidget,
   Settings,
   TabNode,
   TagBadge,
   WidgetType,
+  WindowInfo,
   Workspace,
   WorkspaceColorId,
   WorkspaceDivider,
@@ -42,33 +43,43 @@ import type {
 } from '../shared/types';
 import { getCanonicalUrlKey, getDomainLabel, isTrackableUrl } from '../shared/url';
 import {
-  createDefaultPomodoroConfig,
-  createDefaultPomodoroRuntime,
   createDefaultQuickLinksConfig,
+  createDefaultSedentaryConfig,
+  createDefaultSedentaryRuntime,
   deriveQuickLinkTitle,
-  getPhaseDurationMs,
+  getLocalDateKey,
+  getSedentaryIntervalMs,
+  getTodaySedentaryStat,
   getWidgetCatalogEntry,
   isSamePanelItem,
+  isSedentarySessionStale,
   normalizePanelOrder,
   normalizeQuickLinkUrl,
-  normalizeTodayCount,
-  POMODORO_PHASE_LABELS,
-  sanitizePomodoroConfig,
+  recordSedentaryStandUp,
   sanitizeQuickLinksConfig,
+  sanitizeSedentaryConfig,
+  sanitizeSedentaryDailyStats,
   sanitizeWidget,
+  SEDENTARY_FOLLOWUP_INTERVAL_MS,
+  SEDENTARY_MAX_OVERDUE_ALERTS,
 } from '../shared/widgets';
 
 const TAB_GROUP_NONE = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
 const ALARM_TODO_CHECK = 'tabspace_todo_check';
 const ALARM_TODO_PREFIX = 'tabspace_todo_';
-const ALARM_POMODORO_PREFIX = 'tabspace_pomodoro_';
+const ALARM_SEDENTARY_PREFIX = 'tabspace_sedentary_';
+const NOTIF_SEDENTARY_PREFIX = 'sedentary:';
 
 function todoAlarmName(todoId: string): string {
   return `${ALARM_TODO_PREFIX}${todoId}`;
 }
 
-function pomodoroAlarmName(widgetId: string): string {
-  return `${ALARM_POMODORO_PREFIX}${widgetId}`;
+function sedentaryAlarmName(widgetId: string): string {
+  return `${ALARM_SEDENTARY_PREFIX}${widgetId}`;
+}
+
+function sedentaryNotificationId(widgetId: string): string {
+  return `${NOTIF_SEDENTARY_PREFIX}${widgetId}`;
 }
 
 let state: AppState = createInitialState();
@@ -82,7 +93,183 @@ const dedupClosingTabs = new Set<number>();
 const skipDedupTabs = new Set<number>();
 const lastActiveWorkspaceByWindow = new Map<number, string | null>();
 const duplicatedInheritedTags = new Map<number, { url: string; tag: TagBadge }>();
+const trackedWindowIds = new Set<number>();
+const windowOrderMap = new Map<number, number>();
+const windowFocusedMap = new Map<number, boolean>();
+const closingWindowCleanupTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let nextWindowOrder = 1;
 let internalTabMoveDepth = 0;
+
+function isTrackedNormalWindow(
+  win: chrome.windows.Window | undefined
+): win is chrome.windows.Window & { id: number } {
+  return Boolean(win && win.id !== undefined && win.type === 'normal' && !win.incognito);
+}
+
+function registerTrackedWindow(windowId: number, focused = false): void {
+  trackedWindowIds.add(windowId);
+  if (!windowOrderMap.has(windowId)) {
+    windowOrderMap.set(windowId, nextWindowOrder++);
+  }
+  if (focused) {
+    for (const id of trackedWindowIds) {
+      windowFocusedMap.set(id, id === windowId);
+    }
+  } else if (!windowFocusedMap.has(windowId)) {
+    windowFocusedMap.set(windowId, false);
+  }
+}
+
+function rebuildStateWindows(): void {
+  const stats = new Map<number, { count: number; activeTitle?: string }>();
+  for (const node of Object.values(state.tabs)) {
+    if (!trackedWindowIds.has(node.windowId)) continue;
+    const entry = stats.get(node.windowId) ?? { count: 0 };
+    entry.count += 1;
+    if (node.active) {
+      entry.activeTitle = node.title || node.url;
+    }
+    stats.set(node.windowId, entry);
+  }
+
+  const list: WindowInfo[] = [];
+  for (const windowId of trackedWindowIds) {
+    const stat = stats.get(windowId);
+    list.push({
+      windowId,
+      focused: windowFocusedMap.get(windowId) ?? false,
+      order: windowOrderMap.get(windowId) ?? 0,
+      activeTabTitle: stat?.activeTitle,
+      tabCount: stat?.count ?? 0,
+    });
+  }
+  list.sort((a, b) => a.order - b.order);
+  state.windows = list;
+}
+
+async function ensureWindowTracked(windowId: number | undefined): Promise<boolean> {
+  if (windowId === undefined || windowId < 0) return false;
+  if (trackedWindowIds.has(windowId)) return true;
+  try {
+    const win = await chrome.windows.get(windowId);
+    if (isTrackedNormalWindow(win)) {
+      registerTrackedWindow(win.id, Boolean(win.focused));
+      return true;
+    }
+  } catch {
+    // Window may already be closed
+  }
+  return false;
+}
+
+async function getDefaultTargetWindowId(preferredWindowId?: number): Promise<number | undefined> {
+  if (preferredWindowId !== undefined && (await ensureWindowTracked(preferredWindowId))) {
+    return preferredWindowId;
+  }
+  for (const [id, focused] of windowFocusedMap) {
+    if (focused && trackedWindowIds.has(id)) return id;
+  }
+  const ordered = Array.from(trackedWindowIds).sort(
+    (a, b) => (windowOrderMap.get(a) ?? 0) - (windowOrderMap.get(b) ?? 0)
+  );
+  if (ordered.length > 0) return ordered[0];
+
+  const allWins = await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => [] as chrome.windows.Window[]);
+  const normalWins = allWins.filter(isTrackedNormalWindow);
+  for (const w of normalWins) registerTrackedWindow(w.id, Boolean(w.focused));
+  const focused = normalWins.find((w) => w.focused);
+  return focused?.id ?? normalWins[0]?.id;
+}
+
+async function moveTabsToWindow(tabIds: number[], targetWindowId: number): Promise<void> {
+  const idsToMove = tabIds.filter((id) => {
+    const node = state.tabs[id];
+    return Boolean(node && node.windowId !== targetWindowId);
+  });
+  if (idsToMove.length === 0) return;
+
+  internalTabMoveDepth += 1;
+  try {
+    await chrome.tabs.move(idsToMove, { windowId: targetWindowId, index: -1 });
+    for (const id of idsToMove) {
+      if (state.tabs[id]) {
+        state.tabs[id].windowId = targetWindowId;
+        state.tabs[id].active = false;
+      }
+    }
+    const refreshed = await chrome.tabs.query({ windowId: targetWindowId }).catch(() => [] as chrome.tabs.Tab[]);
+    for (const ct of refreshed) {
+      if (ct.id !== undefined && state.tabs[ct.id]) {
+        state.tabs[ct.id].windowId = ct.windowId;
+        state.tabs[ct.id].order = ct.index;
+        state.tabs[ct.id].active = Boolean(ct.active);
+      }
+    }
+  } catch {
+    // Ignore transient Chrome move errors
+  } finally {
+    setTimeout(() => {
+      internalTabMoveDepth = Math.max(0, internalTabMoveDepth - 1);
+    }, 300);
+  }
+}
+
+function buildArchiveFromWorkspace(ws: Workspace, rawWsTabs: TabNode[]): ArchivedWorkspace {
+  const sortedTabs = [...rawWsTabs].sort((a, b) => a.order - b.order);
+  const rows = buildWorkspaceRootRows(sortedTabs, ws.dividers, ws.rootOrder);
+  const orderedTabIds = flattenTreeTabIds(
+    rows
+      .filter((r): r is Extract<typeof rows[number], { kind: 'tab' }> => r.kind === 'tab')
+      .map((r) => r.item)
+  );
+  const tabById = new Map(sortedTabs.map((t) => [t.tabId, t]));
+  const wsTabs: TabNode[] = orderedTabIds
+    .map((id) => tabById.get(id))
+    .filter((t): t is TabNode => Boolean(t));
+  for (const t of sortedTabs) {
+    if (!orderedTabIds.includes(t.tabId)) wsTabs.push(t);
+  }
+
+  const idMap = new Map<number, string>();
+  for (const t of wsTabs) idMap.set(t.tabId, uid('snap'));
+
+  const snapshots: ArchivedTabSnapshot[] = wsTabs.map((t) => ({
+    id: idMap.get(t.tabId)!,
+    parentId: t.parentTabId !== null ? idMap.get(t.parentTabId) ?? null : null,
+    url: t.url,
+    title: t.title,
+    favIconUrl: t.favIconUrl,
+    tag: getEffectiveTag(t),
+  }));
+
+  const archivedDividers: ArchivedDividerSnapshot[] = ws.dividers.map((d) => ({
+    id: d.id,
+    ...(d.label ? { label: d.label } : {}),
+  }));
+
+  const archivedRootOrder: ArchivedRootEntry[] = [];
+  for (const r of rows) {
+    if (r.kind === 'tab') {
+      const snapId = idMap.get(r.item.node.tabId);
+      if (snapId) archivedRootOrder.push({ kind: 'tab', id: snapId });
+    } else {
+      archivedRootOrder.push({ kind: 'divider', id: r.divider.id });
+    }
+  }
+
+  return {
+    id: uid('arc'),
+    name: ws.name,
+    color: ws.color,
+    archivedAt: Date.now(),
+    createdAt: ws.createdAt,
+    tabs: snapshots,
+    todos: ws.todos.map((td) => ({ ...td })),
+    ...(archivedDividers.length > 0
+      ? { dividers: archivedDividers, rootOrder: archivedRootOrder }
+      : {}),
+  };
+}
 let pendingDuplicateContext: {
   sourceTabId: number;
   sourceUrl: string;
@@ -134,6 +321,7 @@ function broadcast(event: BroadcastEvent): void {
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 function persistAndBroadcast(immediate = false): void {
   state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
+  rebuildStateWindows();
   broadcast({ type: 'STATE_UPDATED', state });
   if (immediate) {
     if (persistTimer) clearTimeout(persistTimer);
@@ -174,14 +362,14 @@ function createWidgetObject(
       updatedAt: now,
     };
   }
-  const config = createDefaultPomodoroConfig();
+  const config = createDefaultSedentaryConfig();
   return {
     id: uid('wgt'),
-    type: 'pomodoro',
+    type: 'sedentary',
     name: name?.trim() || defaultName,
     color: color ?? entry.defaultColor,
     config,
-    runtime: createDefaultPomodoroRuntime(config, now),
+    runtime: createDefaultSedentaryRuntime(),
     createdAt: now,
     updatedAt: now,
   };
@@ -203,21 +391,86 @@ function syncWorkspaceArrayOrderFromPanelOrder(): void {
   state.workspaces = ordered;
 }
 
-function schedulePomodoroAlarm(widget: PomodoroWidget): void {
-  const name = pomodoroAlarmName(widget.id);
-  if (widget.runtime.status === 'running' && widget.runtime.endAt) {
-    chrome.alarms.create(name, { when: Math.max(Date.now() + 200, widget.runtime.endAt) }).catch(() => {});
+function scheduleSedentaryAlarm(widget: SedentaryWidget): void {
+  const name = sedentaryAlarmName(widget.id);
+  const targetAt =
+    widget.runtime.status === 'running'
+      ? widget.runtime.dueAt
+      : widget.runtime.status === 'overdue'
+        ? widget.runtime.nextReminderAt
+        : null;
+  if (targetAt) {
+    chrome.alarms.create(name, { when: Math.max(Date.now() + 200, targetAt) }).catch(() => {});
   } else {
     chrome.alarms.clear(name).catch(() => {});
   }
 }
 
-function rearmAllPomodoroAlarms(): void {
+function rearmAllSedentaryAlarms(): void {
   for (const widget of state.widgets) {
-    if (widget.type === 'pomodoro') {
-      schedulePomodoroAlarm(widget);
+    if (widget.type === 'sedentary') {
+      scheduleSedentaryAlarm(widget);
     }
   }
+}
+
+function applySedentaryAction(
+  widget: SedentaryWidget,
+  action: 'start' | 'standUp' | 'stop',
+  now = Date.now()
+): { counted: boolean } {
+  const intervalMs = getSedentaryIntervalMs(widget.config);
+  const today = getLocalDateKey(now);
+  let counted = false;
+
+  widget.runtime.dailyStats = sanitizeSedentaryDailyStats(widget.runtime.dailyStats, now);
+
+  if (action === 'start') {
+    const dueAt = now + intervalMs;
+    widget.runtime = {
+      ...widget.runtime,
+      status: 'running',
+      startedAt: now,
+      dueAt,
+      startedDate: today,
+      overdueAlertCount: 0,
+      nextReminderAt: dueAt,
+    };
+  } else if (action === 'standUp') {
+    const stale = isSedentarySessionStale(widget.runtime, now);
+    if (!stale && widget.runtime.startedAt) {
+      const satMs = Math.max(0, now - widget.runtime.startedAt);
+      const recorded = recordSedentaryStandUp(widget.runtime.dailyStats, satMs, now);
+      widget.runtime.dailyStats = recorded.dailyStats;
+      counted = recorded.counted;
+    }
+    const dueAt = now + intervalMs;
+    widget.runtime = {
+      ...widget.runtime,
+      status: 'running',
+      startedAt: now,
+      dueAt,
+      startedDate: today,
+      overdueAlertCount: 0,
+      nextReminderAt: dueAt,
+    };
+    chrome.notifications.clear(sedentaryNotificationId(widget.id));
+  } else if (action === 'stop') {
+    widget.runtime = {
+      ...widget.runtime,
+      status: 'idle',
+      startedAt: null,
+      dueAt: null,
+      startedDate: null,
+      overdueAlertCount: 0,
+      nextReminderAt: null,
+    };
+    chrome.notifications.clear(sedentaryNotificationId(widget.id));
+  }
+
+  widget.updatedAt = now;
+  scheduleSedentaryAlarm(widget);
+  return { counted };
 }
 
 function findWorkspaceByChromeGroup(groupId: number): Workspace | undefined {
@@ -230,13 +483,19 @@ function findWorkspaceById(id: string | null): Workspace | undefined {
   return state.workspaces.find((w) => w.id === id);
 }
 
-function createWorkspaceObject(name: string, color?: WorkspaceColorId, chromeGroupId: number | null = null): Workspace {
+function createWorkspaceObject(
+  name: string,
+  color?: WorkspaceColorId,
+  chromeGroupId: number | null = null,
+  windowId: number | null = null
+): Workspace {
   const now = Date.now();
   const chosenColor = color ?? pickNextWorkspaceColor(state.workspaces.map((w) => w.color));
   return {
     id: uid('ws'),
     name: name.trim() || '未命名工作区',
     color: chosenColor,
+    windowId,
     chromeGroupId,
     collapsed: false,
     activeTab: 'tree',
@@ -464,9 +723,10 @@ function clearInternalGroupingTabs(tabIds: number[], token: symbol, delayMs = 40
   }
 }
 
-async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Promise<void> {
+async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Promise<boolean> {
   const validTabIds = tabIds.filter((id) => Boolean(state.tabs[id]));
-  if (validTabIds.length === 0) return;
+  if (validTabIds.length === 0) return false;
+  let groupedSuccessfully = false;
 
   try {
     let targetGroupId = workspace.chromeGroupId;
@@ -484,6 +744,7 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
       internalGroupOps.add(targetGroupId);
       try {
         await chrome.tabs.group({ groupId: targetGroupId, tabIds: validTabIds });
+        groupedSuccessfully = true;
       } finally {
         setTimeout(() => internalGroupOps.delete(targetGroupId!), 400);
         clearInternalGroupingTabs(validTabIds, token, 400);
@@ -502,6 +763,7 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
         });
         internalGroupOps.add(newGroupId);
         workspace.chromeGroupId = newGroupId;
+        groupedSuccessfully = true;
       } catch (err) {
         clearInternalGroupingTabs(sameWindowTabs, token, 0);
         throw err;
@@ -521,6 +783,7 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
   } catch {
     // Ignore transient Chrome group errors (e.g. tab dragging or closing)
   }
+  return groupedSuccessfully;
 }
 
 async function ungroupChromeTab(tabId: number): Promise<void> {
@@ -676,12 +939,17 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
   if (!state.settings.dedupEnabled || !isTrackableUrl(url)) return false;
   if (pendingDuplicateContext !== null || skipDedupTabs.has(newTabId)) return false;
 
+  const newNode = state.tabs[newTabId];
+  if (!newNode) return false;
+
   const key = getCanonicalUrlKey(url, state.settings.dedupNormalizeUrl);
   if (!key) return false;
 
+  // Per-window deduplication: only match existing tabs in the same window
   const existing = Object.values(state.tabs).find(
     (t) =>
       t.tabId !== newTabId &&
+      t.windowId === newNode.windowId &&
       isTrackableUrl(t.url) &&
       getCanonicalUrlKey(t.url, state.settings.dedupNormalizeUrl) === key
   );
@@ -719,13 +987,14 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
     type: 'LOCATE_TAB_EFFECT',
     tabId: existing.tabId,
     workspaceId: existing.workspaceId,
+    windowId: existing.windowId,
     toast: `已定位到已有标签「${existing.title.slice(0, 24)}」`,
   });
   return true;
 }
 
 /**
- * Smart grouping for ungrouped (external) tabs ONLY.
+ * Smart grouping for ungrouped (external) tabs ONLY, strictly scoped per window.
  * Never auto-inserts into an existing workspace; creates a NEW workspace when
  * ungrouped tabs sharing a smart-group-enabled tag reach `threshold`.
  * When `allowDomainFallback` is true (manual "智能整理" button), ungrouped tabs
@@ -733,110 +1002,76 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
  */
 async function trySmartGroupUngrouped(
   forceThreshold?: number,
-  allowDomainFallback = false
+  allowDomainFallback = false,
+  targetWindowId?: number
 ): Promise<number> {
-  const threshold = Math.max(1, forceThreshold ?? state.settings.smartGroupThreshold);
-  const ungrouped = Object.values(state.tabs).filter((t) => t.workspaceId === null);
-  if (ungrouped.length === 0) return 0;
-
-  const smartGroups = Array.isArray(state.settings.smartGroupRules)
-    ? state.settings.smartGroupRules
-    : deriveSmartGroupRulesFromTagRules(state.settings.tagRules);
-
-  const tagRuleIdToGroup = new Map<string, string>();
-  const tagLabelToGroup = new Map<string, string>();
-  const tagRuleById = new Map(state.settings.tagRules.map((r) => [r.id, r]));
-
-  for (const sg of smartGroups) {
-    if (!sg.enabled) continue;
-    const groupName = sg.name.trim();
-    if (!groupName) continue;
-    for (const ruleId of sg.tagRuleIds) {
-      if (!tagRuleIdToGroup.has(ruleId)) {
-        tagRuleIdToGroup.set(ruleId, groupName);
-      }
-      const tr = tagRuleById.get(ruleId);
-      if (tr?.name && !tagLabelToGroup.has(tr.name)) {
-        tagLabelToGroup.set(tr.name, groupName);
-      }
-    }
-  }
-
-  const ruleBuckets = new Map<string, { groupName: string; tabs: TabNode[] }>();
-  const unmatchedTabs: TabNode[] = [];
-
-  for (const tab of ungrouped) {
-    const tag = getEffectiveTag(tab);
-    const groupName = tag
-      ? (tag.ruleId ? tagRuleIdToGroup.get(tag.ruleId) : undefined) ??
-        tagLabelToGroup.get(tag.label)
-      : undefined;
-
-    if (groupName) {
-      const existingBucket = ruleBuckets.get(groupName) ?? { groupName, tabs: [] };
-      existingBucket.tabs.push(tab);
-      ruleBuckets.set(groupName, existingBucket);
-      continue;
-    }
-    unmatchedTabs.push(tab);
-  }
-
+  const groups = planSmartOrganize(state, targetWindowId,
+    forceThreshold ?? state.settings.smartGroupThreshold, allowDomainFallback);
   let createdCount = 0;
-  for (const [, bucket] of ruleBuckets) {
-    if (bucket.tabs.length < threshold) continue;
-
-    const ws = createWorkspaceObject(bucket.groupName);
+  for (const group of groups) {
+    // Browser events replace state.tabs entries while a preceding group is awaited.
+    // Resolve IDs against live state, never mutate captured TabNode references.
+    const ids = group.tabs.map((tab) => tab.tabId).filter((id) =>
+      state.tabs[id]?.workspaceId === null && state.tabs[id]?.windowId === group.windowId);
+    if (ids.length < (group.reason === 'rule' ? Math.max(1, forceThreshold ?? state.settings.smartGroupThreshold) : 2)) continue;
+    const ws = createWorkspaceObject(group.name, undefined, null, group.windowId);
     state.workspaces.push(ws);
-    for (const tab of bucket.tabs) {
-      tab.workspaceId = ws.id;
-      tab.parentTabId = null;
-      tab.openedExternally = false;
-    }
-    await syncTabsToChromeGroup(
-      ws,
-      bucket.tabs.map((t) => t.tabId)
-    );
-    createdCount += 1;
-  }
-
-  if (allowDomainFallback && unmatchedTabs.length >= 2) {
-    const domainBuckets = new Map<string, TabNode[]>();
-    for (const tab of unmatchedTabs) {
-      if (!isTrackableUrl(tab.url)) continue;
-      const domain = getDomainLabel(tab.url);
-      if (!domain) continue;
-      const arr = domainBuckets.get(domain) ?? [];
-      arr.push(tab);
-      domainBuckets.set(domain, arr);
-    }
-    for (const [domain, domainTabs] of domainBuckets) {
-      if (domainTabs.length < 2) continue;
-      const ws = createWorkspaceObject(domain);
-      state.workspaces.push(ws);
-      for (const tab of domainTabs) {
+    const assignTabs = () => {
+      for (const id of ids) {
+        const tab = state.tabs[id];
+        if (!tab || tab.windowId !== group.windowId) continue;
         tab.workspaceId = ws.id;
         tab.parentTabId = null;
         tab.openedExternally = false;
       }
-      await syncTabsToChromeGroup(
-        ws,
-        domainTabs.map((t) => t.tabId)
-      );
-      createdCount += 1;
+      ws.rootOrder = ids.filter((id) => state.tabs[id]?.workspaceId === ws.id)
+        .map((tabId) => ({ kind: 'tab' as const, tabId }));
+    };
+    assignTabs();
+    const grouped = await syncTabsToChromeGroup(ws, ids);
+    if (!grouped) {
+      // Do not leave an empty workspace when Chrome refuses the move.
+      state.workspaces = state.workspaces.filter((workspace) => workspace.id !== ws.id);
+      for (const id of ids) {
+        if (state.tabs[id]?.workspaceId === ws.id) {
+          state.tabs[id].workspaceId = null;
+          state.tabs[id].openedExternally = true;
+        }
+      }
+      persistAndBroadcast(true);
+      throw new Error('浏览器未能移动标签，请重新预览后重试');
     }
+    assignTabs();
+    createdCount += 1;
   }
-
-  if (createdCount > 0) {
-    persistAndBroadcast(true);
-  }
+  if (createdCount > 0) persistAndBroadcast(true);
   return createdCount;
 }
 
 async function syncWithBrowser(): Promise<void> {
-  const [chromeTabs, chromeGroups] = await Promise.all([
+  const [chromeWindows, allChromeTabs, allChromeGroups] = await Promise.all([
+    chrome.windows.getAll({ windowTypes: ['normal'] }),
     chrome.tabs.query({}),
     chrome.tabGroups.query({}),
   ]);
+
+  const normalWindows = chromeWindows.filter(isTrackedNormalWindow);
+  trackedWindowIds.clear();
+  windowFocusedMap.clear();
+  for (const win of normalWindows) {
+    registerTrackedWindow(win.id, Boolean(win.focused));
+  }
+  for (const wid of Array.from(windowOrderMap.keys())) {
+    if (!trackedWindowIds.has(wid)) {
+      windowOrderMap.delete(wid);
+    }
+  }
+
+  const chromeTabs = allChromeTabs.filter((t) => trackedWindowIds.has(t.windowId));
+  const chromeGroups = allChromeGroups.filter((g) => trackedWindowIds.has(g.windowId));
+
+  const primaryWindowId =
+    normalWindows.find((w) => w.focused)?.id ?? normalWindows[0]?.id ?? null;
 
   const activeGroupIds = new Set(chromeGroups.map((g) => g.id));
 
@@ -853,6 +1088,7 @@ async function syncWithBrowser(): Promise<void> {
   for (const g of chromeGroups) {
     const existing = findWorkspaceByChromeGroup(g.id);
     if (existing) {
+      existing.windowId = g.windowId;
       if (g.title && g.title !== existing.name) {
         existing.name = g.title;
       }
@@ -873,9 +1109,10 @@ async function syncWithBrowser(): Promise<void> {
 
     if (detachedMatch) {
       detachedMatch.chromeGroupId = g.id;
+      detachedMatch.windowId = g.windowId;
       detachedMatch.color = groupColor;
     } else {
-      const ws = createWorkspaceObject(groupTitle, groupColor, g.id);
+      const ws = createWorkspaceObject(groupTitle, groupColor, g.id, g.windowId);
       state.workspaces.push(ws);
     }
   }
@@ -898,6 +1135,7 @@ async function syncWithBrowser(): Promise<void> {
     if (!detached) continue;
 
     detached.chromeGroupId = live.chromeGroupId;
+    detached.windowId = live.windowId;
     detached.color = live.color;
     if (live.todos.length > 0) {
       const existingTodoIds = new Set(detached.todos.map((t) => t.id));
@@ -931,11 +1169,30 @@ async function syncWithBrowser(): Promise<void> {
     nextTabs[ct.id] = tabFromChrome(ct, prev, wsFromGroup);
   }
 
+  // Re-bind workspace windowId after startup / restart:
+  // workspaces with live tabs bind to their tabs' window; detached/empty workspaces
+  // whose previous windowId is gone bind to the primary normal window.
+  const tabsByWs = new Map<string, TabNode[]>();
+  for (const node of Object.values(nextTabs)) {
+    if (!node.workspaceId) continue;
+    const arr = tabsByWs.get(node.workspaceId) ?? [];
+    arr.push(node);
+    tabsByWs.set(node.workspaceId, arr);
+  }
+  for (const ws of state.workspaces) {
+    const wsTabs = tabsByWs.get(ws.id) ?? [];
+    if (wsTabs.length > 0) {
+      ws.windowId = wsTabs[0].windowId;
+    } else if (ws.windowId === null || !trackedWindowIds.has(ws.windowId)) {
+      ws.windowId = primaryWindowId;
+    }
+  }
+
   // Clean up dangling parentTabIds
   for (const node of Object.values(nextTabs)) {
     if (node.parentTabId !== null) {
       const parent = nextTabs[node.parentTabId];
-      if (!parent || parent.workspaceId !== node.workspaceId) {
+      if (!parent || parent.workspaceId !== node.workspaceId || parent.windowId !== node.windowId) {
         node.parentTabId = null;
       }
     }
@@ -965,84 +1222,100 @@ async function ensureInitialized(): Promise<void> {
       state = await loadAppState();
       await syncWithBrowser();
       await chrome.alarms.create(ALARM_TODO_CHECK, { periodInMinutes: 1 });
-      rearmAllPomodoroAlarms();
-      await checkPomodoroTimers();
+      rearmAllSedentaryAlarms();
+      await checkSedentaryTimers();
     })();
   }
   await initPromise;
 }
 
-async function checkPomodoroTimers(): Promise<void> {
+async function checkSedentaryTimers(): Promise<void> {
   const now = Date.now();
   let changed = false;
 
   for (const widget of state.widgets) {
-    if (widget.type !== 'pomodoro') continue;
-    const normalizedRuntime = normalizeTodayCount(widget.runtime, now);
-    if (normalizedRuntime !== widget.runtime) {
-      widget.runtime = normalizedRuntime;
+    if (widget.type !== 'sedentary') continue;
+    if (widget.runtime.status === 'idle') continue;
+
+    // Cross-day or >3h overdue protection: reset cleanly without firing stale notification or polluting stats
+    if (isSedentarySessionStale(widget.runtime, now)) {
+      widget.runtime = {
+        ...widget.runtime,
+        status: 'idle',
+        startedAt: null,
+        dueAt: null,
+        startedDate: null,
+        overdueAlertCount: 0,
+        nextReminderAt: null,
+        dailyStats: sanitizeSedentaryDailyStats(widget.runtime.dailyStats, now),
+      };
+      widget.updatedAt = now;
+      scheduleSedentaryAlarm(widget);
+      chrome.notifications.clear(sedentaryNotificationId(widget.id));
       changed = true;
+      continue;
     }
 
-    if (widget.runtime.status !== 'running' || !widget.runtime.endAt) continue;
-    if (widget.runtime.endAt > now + 400) continue;
+    const dueAt = widget.runtime.dueAt!;
+    let shouldNotify = false;
 
-    const finishedPhase = widget.runtime.phase;
-    let completedToday = widget.runtime.completedToday;
-    let cycleCount = widget.runtime.cycleCount;
-    let nextPhase: PomodoroPhase;
-
-    if (finishedPhase === 'focus') {
-      completedToday += 1;
-      cycleCount += 1;
-      if (cycleCount >= widget.config.longBreakInterval) {
-        nextPhase = 'longBreak';
-        cycleCount = 0;
-      } else {
-        nextPhase = 'shortBreak';
-      }
-    } else {
-      nextPhase = 'focus';
+    if (widget.runtime.status === 'running' && now >= dueAt - 400) {
+      widget.runtime.status = 'overdue';
+      widget.runtime.overdueAlertCount = 1;
+      widget.runtime.nextReminderAt =
+        widget.runtime.overdueAlertCount < SEDENTARY_MAX_OVERDUE_ALERTS
+          ? now + SEDENTARY_FOLLOWUP_INTERVAL_MS
+          : null;
+      widget.updatedAt = now;
+      scheduleSedentaryAlarm(widget);
+      changed = true;
+      shouldNotify = true;
+    } else if (
+      widget.runtime.status === 'overdue' &&
+      widget.runtime.overdueAlertCount < SEDENTARY_MAX_OVERDUE_ALERTS &&
+      widget.runtime.nextReminderAt !== null &&
+      now >= widget.runtime.nextReminderAt - 400
+    ) {
+      widget.runtime.overdueAlertCount += 1;
+      widget.runtime.nextReminderAt =
+        widget.runtime.overdueAlertCount < SEDENTARY_MAX_OVERDUE_ALERTS
+          ? now + SEDENTARY_FOLLOWUP_INTERVAL_MS
+          : null;
+      widget.updatedAt = now;
+      scheduleSedentaryAlarm(widget);
+      changed = true;
+      shouldNotify = true;
     }
 
-    const nextDurationMs = getPhaseDurationMs(widget.config, nextPhase);
-    const shouldAutoStart = widget.config.autoStartNext;
-    widget.runtime = {
-      ...widget.runtime,
-      phase: nextPhase,
-      status: shouldAutoStart ? 'running' : 'idle',
-      remainingMs: nextDurationMs,
-      endAt: shouldAutoStart ? now + nextDurationMs : null,
-      completedToday,
-      cycleCount,
-    };
-    widget.updatedAt = now;
-    schedulePomodoroAlarm(widget);
-    changed = true;
+    if (shouldNotify) {
+      const satMinutes = widget.runtime.startedAt
+        ? Math.max(1, Math.round((now - widget.runtime.startedAt) / 60_000))
+        : widget.config.intervalMinutes;
+      const overdueMinutes = Math.max(0, Math.floor((now - dueAt) / 60_000));
+      const todayStat = getTodaySedentaryStat(widget.runtime, now);
+      const message =
+        widget.runtime.overdueAlertCount <= 1
+          ? `已经连续坐了 ${satMinutes} 分钟，起来接杯水、活动 1~3 分钟吧（今日已起身 ${todayStat.standUps} 次）`
+          : `已超时 ${overdueMinutes} 分钟（累计坐了 ${satMinutes} 分钟），记得起来活动一下`;
 
-    const nextLabel = POMODORO_PHASE_LABELS[nextPhase];
-    const nextMins = Math.round(nextDurationMs / 60_000);
-    const message =
-      finishedPhase === 'focus'
-        ? `专注完成（今日第 ${completedToday} 个），准备进入${nextLabel}（${nextMins} 分钟）`
-        : `${POMODORO_PHASE_LABELS[finishedPhase]}结束，准备开始下一轮专注（${nextMins} 分钟）`;
+      chrome.notifications.create(sedentaryNotificationId(widget.id), {
+        type: 'basic',
+        iconUrl: 'icons/icon-128.png',
+        title: `该起身活动了 · ${widget.name}`,
+        message,
+        priority: 2,
+        buttons: [{ title: '我站起来过了' }, { title: '停止提醒' }],
+      });
 
-    chrome.notifications.create(`pomodoro_${widget.id}_${now}`, {
-      type: 'basic',
-      iconUrl: 'icons/icon-128.png',
-      title: `番茄时钟 · ${widget.name}`,
-      message,
-      priority: 1,
-    });
-
-    broadcast({
-      type: 'POMODORO_FINISHED',
-      widgetId: widget.id,
-      widgetName: widget.name,
-      finishedPhase,
-      nextPhase,
-      soundEnabled: widget.config.soundEnabled,
-    });
+      broadcast({
+        type: 'SEDENTARY_REMINDER',
+        widgetId: widget.id,
+        widgetName: widget.name,
+        overdueMinutes,
+        alertCount: widget.runtime.overdueAlertCount,
+        soundEnabled: widget.config.soundEnabled,
+      });
+    }
   }
 
   if (changed) persistAndBroadcast(true);
@@ -1129,11 +1402,25 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_TODO_PREFIX)) {
     checkTodoReminders().catch(() => {});
   }
-  if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_POMODORO_PREFIX)) {
+  if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_SEDENTARY_PREFIX)) {
     ensureInitialized()
-      .then(() => checkPomodoroTimers())
+      .then(() => checkSedentaryTimers())
       .catch(() => {});
   }
+});
+
+chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) => {
+  if (!notificationId.startsWith(NOTIF_SEDENTARY_PREFIX)) return;
+  const widgetId = notificationId.slice(NOTIF_SEDENTARY_PREFIX.length);
+  ensureInitialized()
+    .then(() => {
+      const widget = findWidgetById(widgetId);
+      if (!widget || widget.type !== 'sedentary') return;
+      const action = buttonIndex === 0 ? 'standUp' : 'stop';
+      applySedentaryAction(widget, action, Date.now());
+      persistAndBroadcast(true);
+    })
+    .catch(() => {});
 });
 
 // ==================== Chrome Tabs Listeners ====================
@@ -1141,6 +1428,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.tabs.onCreated.addListener(async (tab) => {
   await ensureInitialized();
   if (tab.id === undefined) return;
+  if (!(await ensureWindowTracked(tab.windowId))) return;
 
   const pending = pendingChildParentMap.get(tab.id);
   if (pending) {
@@ -1226,6 +1514,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await ensureInitialized();
   if (dedupClosingTabs.has(tabId)) return;
+  if (!(await ensureWindowTracked(tab.windowId))) return;
 
   const prev = state.tabs[tabId];
   const urlChanged = Boolean(changeInfo.url && changeInfo.url !== prev?.url);
@@ -1277,12 +1566,33 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
   await ensureInitialized();
   clearDomTagRetry(tabId);
   duplicatedInheritedTags.delete(tabId);
   const removed = state.tabs[tabId];
   if (!removed) return;
+
+  // When an entire tracked window is closing, keep its tab snapshots momentarily
+  // so chrome.windows.onRemoved can auto-archive non-empty workspaces cleanly.
+  if (removeInfo.isWindowClosing && trackedWindowIds.has(removeInfo.windowId)) {
+    const wid = removeInfo.windowId;
+    if (!closingWindowCleanupTimers.has(wid)) {
+      const timer = setTimeout(() => {
+        closingWindowCleanupTimers.delete(wid);
+        let changed = false;
+        for (const [tidStr, node] of Object.entries(state.tabs)) {
+          if (node.windowId === wid) {
+            delete state.tabs[Number(tidStr)];
+            changed = true;
+          }
+        }
+        if (changed) persistAndBroadcast();
+      }, 1500);
+      closingWindowCleanupTimers.set(wid, timer);
+    }
+    return;
+  }
 
   const promotedRootIds: number[] = [];
   if (!subtreeClosingTabs.has(tabId)) {
@@ -1322,6 +1632,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   await ensureInitialized();
+  if (!trackedWindowIds.has(windowId)) return;
   for (const node of Object.values(state.tabs)) {
     if (node.windowId === windowId) {
       node.active = node.tabId === tabId;
@@ -1342,17 +1653,130 @@ chrome.tabs.onMoved.addListener(async (tabId, { toIndex }) => {
   }
 });
 
+chrome.tabs.onAttached.addListener(async (tabId, { newWindowId, newPosition }) => {
+  await ensureInitialized();
+  if (internalTabMoveDepth > 0) return;
+
+  const isTracked = await ensureWindowTracked(newWindowId);
+  const node = state.tabs[tabId];
+  if (!isTracked) {
+    if (node) {
+      if (node.workspaceId) {
+        removeTabFromRootOrder(findWorkspaceById(node.workspaceId), tabId);
+      }
+      delete state.tabs[tabId];
+      persistAndBroadcast();
+    }
+    return;
+  }
+
+  if (node) {
+    node.windowId = newWindowId;
+    node.order = newPosition;
+    if (node.workspaceId) {
+      const ws = findWorkspaceById(node.workspaceId);
+      if (!ws || (ws.windowId !== null && ws.windowId !== newWindowId)) {
+        removeTabFromRootOrder(ws, tabId);
+        node.workspaceId = null;
+        node.parentTabId = null;
+      }
+    }
+    if (node.parentTabId !== null && state.tabs[node.parentTabId]?.windowId !== newWindowId) {
+      node.parentTabId = null;
+    }
+    persistAndBroadcast();
+  } else {
+    try {
+      const ct = await chrome.tabs.get(tabId);
+      const wsFromGroup =
+        ct.groupId !== undefined && ct.groupId !== TAB_GROUP_NONE
+          ? findWorkspaceByChromeGroup(ct.groupId)?.id ?? null
+          : null;
+      state.tabs[tabId] = tabFromChrome(ct, undefined, wsFromGroup);
+      persistAndBroadcast();
+    } catch {
+      // Tab already closed
+    }
+  }
+});
+
+// ==================== Chrome Windows Listeners ====================
+
+chrome.windows.onCreated.addListener(async (win) => {
+  await ensureInitialized();
+  if (!isTrackedNormalWindow(win)) return;
+  registerTrackedWindow(win.id, Boolean(win.focused));
+  persistAndBroadcast();
+});
+
+chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  await ensureInitialized();
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  if (!trackedWindowIds.has(windowId)) return;
+  for (const id of trackedWindowIds) {
+    windowFocusedMap.set(id, id === windowId);
+  }
+  rebuildStateWindows();
+  broadcast({ type: 'STATE_UPDATED', state });
+});
+
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  await ensureInitialized();
+  const cleanupTimer = closingWindowCleanupTimers.get(windowId);
+  if (cleanupTimer) {
+    clearTimeout(cleanupTimer);
+    closingWindowCleanupTimers.delete(windowId);
+  }
+  if (!trackedWindowIds.has(windowId)) return;
+
+  const remainingWins = (await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => []))
+    .filter((w) => isTrackedNormalWindow(w) && w.id !== windowId);
+
+  // Only auto-archive workspaces when closing one of multiple windows.
+  // When closing the last window (e.g. quitting Chrome), keep workspaces intact for restart recovery.
+  if (remainingWins.length > 0) {
+    const windowWorkspaces = state.workspaces.filter((ws) => ws.windowId === windowId);
+    const removeWsIds = new Set<string>();
+    for (const ws of windowWorkspaces) {
+      const wsTabs = Object.values(state.tabs).filter((t) => t.workspaceId === ws.id);
+      if (wsTabs.length > 0 || ws.todos.length > 0) {
+        const archive = buildArchiveFromWorkspace(ws, wsTabs);
+        state.archives.unshift(archive);
+      }
+      removeWsIds.add(ws.id);
+    }
+    if (removeWsIds.size > 0) {
+      state.workspaces = state.workspaces.filter((w) => !removeWsIds.has(w.id));
+    }
+  }
+
+  for (const [tidStr, node] of Object.entries(state.tabs)) {
+    if (node.windowId === windowId) {
+      delete state.tabs[Number(tidStr)];
+    }
+  }
+
+  trackedWindowIds.delete(windowId);
+  windowOrderMap.delete(windowId);
+  windowFocusedMap.delete(windowId);
+  lastActiveWorkspaceByWindow.delete(windowId);
+
+  persistAndBroadcast(true);
+});
+
 // ==================== Chrome TabGroups Listeners ====================
 
 chrome.tabGroups.onCreated.addListener(async (group) => {
   await ensureInitialized();
   if (internalGroupCreateDepth > 0 || internalGroupOps.has(group.id)) return;
+  if (!(await ensureWindowTracked(group.windowId))) return;
   if (findWorkspaceByChromeGroup(group.id)) return;
 
   const ws = createWorkspaceObject(
     group.title || '未命名工作区',
     chromeColorToWorkspaceColor(group.color),
-    group.id
+    group.id,
+    group.windowId
   );
   state.workspaces.push(ws);
   persistAndBroadcast();
@@ -1361,9 +1785,11 @@ chrome.tabGroups.onCreated.addListener(async (group) => {
 chrome.tabGroups.onUpdated.addListener(async (group) => {
   await ensureInitialized();
   if (internalGroupOps.has(group.id)) return;
+  if (!trackedWindowIds.has(group.windowId)) return;
   const ws = findWorkspaceByChromeGroup(group.id);
   if (!ws) return;
 
+  ws.windowId = group.windowId;
   if (group.title && group.title !== ws.name) {
     ws.name = group.title;
     ws.updatedAt = Date.now();
@@ -1387,15 +1813,43 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 
   switch (msg.type) {
     case 'GET_STATE':
-      await checkPomodoroTimers();
+      await checkSedentaryTimers();
       return { ok: true, state };
 
     case 'CREATE_WORKSPACE': {
-      const ws = createWorkspaceObject(msg.name || `工作区 ${state.workspaces.length + 1}`, msg.color);
+      const targetWindowId = (await getDefaultTargetWindowId(msg.windowId)) ?? null;
+      const ws = createWorkspaceObject(
+        msg.name || `工作区 ${state.workspaces.length + 1}`,
+        msg.color,
+        null,
+        targetWindowId
+      );
       state.workspaces.unshift(ws);
       state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
       persistAndBroadcast(true);
       return { ok: true, workspace: ws };
+    }
+
+    case 'MOVE_WORKSPACE_TO_WINDOW': {
+      const ws = findWorkspaceById(msg.workspaceId);
+      if (!ws) return { ok: false };
+      if (!(await ensureWindowTracked(msg.targetWindowId))) return { ok: false };
+      if (ws.windowId === msg.targetWindowId) return { ok: true };
+
+      const wsTabs = getWorkspaceTabs(ws.id);
+      const wsTabIds = wsTabs.map((t) => t.tabId);
+      if (wsTabIds.length > 0) {
+        await moveTabsToWindow(wsTabIds, msg.targetWindowId);
+      }
+      ws.chromeGroupId = null;
+      ws.windowId = msg.targetWindowId;
+      ws.updatedAt = Date.now();
+      if (wsTabIds.length > 0) {
+        await syncTabsToChromeGroup(ws, wsTabIds);
+        await syncWorkspaceChromeTabOrder(ws);
+      }
+      persistAndBroadcast(true);
+      return { ok: true };
     }
 
     case 'UPDATE_WORKSPACE': {
@@ -1472,13 +1926,24 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       if (msg.patch.color) {
         widget.color = msg.patch.color;
       }
-      if (msg.patch.config && widget.type === 'pomodoro') {
-        widget.config = sanitizePomodoroConfig({
+      if (msg.patch.config && widget.type === 'sedentary') {
+        const prevMinutes = widget.config.intervalMinutes;
+        widget.config = sanitizeSedentaryConfig({
           ...widget.config,
-          ...(msg.patch.config as Partial<PomodoroConfig>),
+          ...(msg.patch.config as Partial<SedentaryConfig>),
         });
-        if (widget.runtime.status === 'idle') {
-          widget.runtime.remainingMs = getPhaseDurationMs(widget.config, widget.runtime.phase);
+        if (
+          widget.config.intervalMinutes !== prevMinutes &&
+          widget.runtime.status === 'running' &&
+          widget.runtime.startedAt
+        ) {
+          const now = Date.now();
+          const newIntervalMs = getSedentaryIntervalMs(widget.config);
+          const candidateDueAt = widget.runtime.startedAt + newIntervalMs;
+          const nextDueAt = candidateDueAt > now ? candidateDueAt : now + newIntervalMs;
+          widget.runtime.dueAt = nextDueAt;
+          widget.runtime.nextReminderAt = nextDueAt;
+          scheduleSedentaryAlarm(widget);
         }
       } else if (msg.patch.config && widget.type === 'quickLinks') {
         widget.config = sanitizeQuickLinksConfig({
@@ -1494,7 +1959,8 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
     case 'DELETE_WIDGET': {
       const idx = state.widgets.findIndex((w) => w.id === msg.widgetId);
       if (idx === -1) return { ok: false };
-      chrome.alarms.clear(pomodoroAlarmName(msg.widgetId)).catch(() => {});
+      chrome.alarms.clear(sedentaryAlarmName(msg.widgetId)).catch(() => {});
+      chrome.notifications.clear(sedentaryNotificationId(msg.widgetId));
       state.widgets.splice(idx, 1);
       state.panelOrder = state.panelOrder.filter(
         (ref) => !(ref.kind === 'widget' && ref.id === msg.widgetId)
@@ -1649,52 +2115,18 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
-    case 'POMODORO_ACTION': {
+    case 'SEDENTARY_ACTION': {
       const widget = findWidgetById(msg.widgetId);
-      if (!widget || widget.type !== 'pomodoro') return { ok: false };
-      const now = Date.now();
-      widget.runtime = normalizeTodayCount(widget.runtime, now);
-
-      if (msg.action === 'start') {
-        if (widget.runtime.status !== 'running') {
-          const baseRemaining =
-            widget.runtime.remainingMs > 0
-              ? widget.runtime.remainingMs
-              : getPhaseDurationMs(widget.config, widget.runtime.phase);
-          widget.runtime.status = 'running';
-          widget.runtime.remainingMs = baseRemaining;
-          widget.runtime.endAt = now + baseRemaining;
-          schedulePomodoroAlarm(widget);
-        }
-      } else if (msg.action === 'pause') {
-        if (widget.runtime.status === 'running') {
-          const left = widget.runtime.endAt ? Math.max(0, widget.runtime.endAt - now) : widget.runtime.remainingMs;
-          widget.runtime.status = 'paused';
-          widget.runtime.remainingMs = left;
-          widget.runtime.endAt = null;
-          schedulePomodoroAlarm(widget);
-        }
-      } else if (msg.action === 'reset') {
-        widget.runtime.status = 'idle';
-        widget.runtime.endAt = null;
-        widget.runtime.remainingMs = getPhaseDurationMs(widget.config, widget.runtime.phase);
-        schedulePomodoroAlarm(widget);
-      } else if (msg.action === 'switchPhase' && msg.phase) {
-        widget.runtime.phase = msg.phase;
-        widget.runtime.status = 'idle';
-        widget.runtime.endAt = null;
-        widget.runtime.remainingMs = getPhaseDurationMs(widget.config, msg.phase);
-        schedulePomodoroAlarm(widget);
-      }
-
-      widget.updatedAt = now;
+      if (!widget || widget.type !== 'sedentary') return { ok: false };
+      const result = applySedentaryAction(widget, msg.action, Date.now());
       persistAndBroadcast(true);
-      return { ok: true, widget };
+      return { ok: true, widget, counted: result.counted };
     }
 
     case 'SET_ALL_WORKSPACES_COLLAPSED': {
       const now = Date.now();
       for (const ws of state.workspaces) {
+        if (msg.windowId !== undefined && ws.windowId !== msg.windowId) continue;
         if (ws.collapsed !== msg.collapsed) {
           ws.collapsed = msg.collapsed;
           ws.updatedAt = now;
@@ -1708,20 +2140,32 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       const idx = state.workspaces.findIndex((w) => w.id === msg.workspaceId);
       if (idx === -1) return { ok: false };
       const wsTabs = Object.values(state.tabs).filter((t) => t.workspaceId === msg.workspaceId);
+      const ids = wsTabs.map((t) => t.tabId);
       if (msg.closeTabs) {
-        const ids = wsTabs.map((t) => t.tabId);
         for (const id of ids) subtreeClosingTabs.add(id);
-        if (ids.length > 0) {
-          await chrome.tabs.remove(ids).catch(() => {});
+        try {
+          if (ids.length > 0) await chrome.tabs.remove(ids);
+        } catch {
+          for (const id of ids) subtreeClosingTabs.delete(id);
+          return { ok: false };
         }
+        for (const id of ids) delete state.tabs[id];
       } else {
-        for (const t of wsTabs) {
-          t.workspaceId = null;
-          t.parentTabId = null;
-          await ungroupChromeTab(t.tabId);
+        for (const id of ids) internalGroupingTabs.delete(id);
+        try {
+          if (ids.length > 0) await chrome.tabs.ungroup(ids);
+        } catch {
+          return { ok: false };
+        }
+        for (const id of ids) {
+          const tab = state.tabs[id];
+          if (!tab) continue;
+          tab.workspaceId = null;
+          tab.parentTabId = null;
+          tab.openedExternally = true;
         }
       }
-      state.workspaces.splice(idx, 1);
+      state.workspaces = state.workspaces.filter((w) => w.id !== msg.workspaceId);
       persistAndBroadcast(true);
       return { ok: true };
     }
@@ -1730,68 +2174,13 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       const idx = state.workspaces.findIndex((w) => w.id === msg.workspaceId);
       if (idx === -1) return { ok: false };
       const ws = state.workspaces[idx];
-      const rawWsTabs = Object.values(state.tabs)
-        .filter((t) => t.workspaceId === ws.id)
-        .sort((a, b) => a.order - b.order);
-
-      const rows = buildWorkspaceRootRows(rawWsTabs, ws.dividers, ws.rootOrder);
-      const orderedTabIds = flattenTreeTabIds(
-        rows
-          .filter((r): r is Extract<typeof rows[number], { kind: 'tab' }> => r.kind === 'tab')
-          .map((r) => r.item)
-      );
-      const tabById = new Map(rawWsTabs.map((t) => [t.tabId, t]));
-      const wsTabs: TabNode[] = orderedTabIds
-        .map((id) => tabById.get(id))
-        .filter((t): t is TabNode => Boolean(t));
-      for (const t of rawWsTabs) {
-        if (!orderedTabIds.includes(t.tabId)) wsTabs.push(t);
-      }
-
-      const idMap = new Map<number, string>();
-      for (const t of wsTabs) idMap.set(t.tabId, uid('snap'));
-
-      const snapshots: ArchivedTabSnapshot[] = wsTabs.map((t) => ({
-        id: idMap.get(t.tabId)!,
-        parentId: t.parentTabId !== null ? idMap.get(t.parentTabId) ?? null : null,
-        url: t.url,
-        title: t.title,
-        favIconUrl: t.favIconUrl,
-        tag: getEffectiveTag(t),
-      }));
-
-      const archivedDividers: ArchivedDividerSnapshot[] = ws.dividers.map((d) => ({
-        id: d.id,
-        ...(d.label ? { label: d.label } : {}),
-      }));
-
-      const archivedRootOrder: ArchivedRootEntry[] = [];
-      for (const r of rows) {
-        if (r.kind === 'tab') {
-          const snapId = idMap.get(r.item.node.tabId);
-          if (snapId) archivedRootOrder.push({ kind: 'tab', id: snapId });
-        } else {
-          archivedRootOrder.push({ kind: 'divider', id: r.divider.id });
-        }
-      }
-
-      const archive: ArchivedWorkspace = {
-        id: uid('arc'),
-        name: ws.name,
-        color: ws.color,
-        archivedAt: Date.now(),
-        createdAt: ws.createdAt,
-        tabs: snapshots,
-        todos: ws.todos.map((td) => ({ ...td })),
-        ...(archivedDividers.length > 0
-          ? { dividers: archivedDividers, rootOrder: archivedRootOrder }
-          : {}),
-      };
+      const rawWsTabs = Object.values(state.tabs).filter((t) => t.workspaceId === ws.id);
+      const archive = buildArchiveFromWorkspace(ws, rawWsTabs);
 
       state.archives.unshift(archive);
       state.workspaces.splice(idx, 1);
 
-      const tabIdsToClose = wsTabs.map((t) => t.tabId);
+      const tabIdsToClose = rawWsTabs.map((t) => t.tabId);
       for (const id of tabIdsToClose) {
         subtreeClosingTabs.add(id);
         delete state.tabs[id];
@@ -1814,7 +2203,8 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
         ? arc.tabs.filter((t) => selectedSet.has(t.id))
         : arc.tabs;
 
-      const ws = createWorkspaceObject(arc.name, arc.color);
+      const targetWindowId = (await getDefaultTargetWindowId(msg.windowId)) ?? null;
+      const ws = createWorkspaceObject(arc.name, arc.color, null, targetWindowId);
       ws.todos = arc.todos.map((td) => ({ ...td }));
       state.workspaces.unshift(ws);
       state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
@@ -1824,8 +2214,13 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
 
       for (const snap of toRestore) {
         if (!snap.url) continue;
-        const created = await chrome.tabs.create({ url: snap.url, active: false });
+        const createProps: chrome.tabs.CreateProperties = { url: snap.url, active: false };
+        if (targetWindowId !== null) createProps.windowId = targetWindowId;
+        const created = await chrome.tabs.create(createProps);
         if (created.id === undefined) continue;
+        if (ws.windowId === null && created.windowId !== undefined) {
+          ws.windowId = created.windowId;
+        }
         snapToTabId.set(snap.id, created.id);
         createdTabIds.push(created.id);
         state.tabs[created.id] = tabFromChrome(created, undefined, ws.id, null, false);
@@ -1971,27 +2366,23 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       let targetIndex: number | undefined;
 
       if (ws) {
+        if (ws.windowId !== null && trackedWindowIds.has(ws.windowId)) {
+          targetWindowId = ws.windowId;
+        }
         const wsTabs = getWorkspaceTabs(ws.id);
         if (wsTabs.length > 0) {
-          const focusedWin = await chrome.windows
-            .getLastFocused({ windowTypes: ['normal'] })
-            .catch(() => undefined);
-          const tabsInFocused =
-            focusedWin?.id !== undefined
-              ? wsTabs.filter((t) => t.windowId === focusedWin.id)
-              : [];
-          const chosenTabs = tabsInFocused.length > 0 ? tabsInFocused : wsTabs;
-          targetWindowId = chosenTabs[0].windowId;
+          if (targetWindowId === undefined) {
+            targetWindowId = wsTabs[0].windowId;
+          }
           const sameWinTabs = wsTabs.filter((t) => t.windowId === targetWindowId);
-          targetIndex = Math.max(...sameWinTabs.map((t) => t.order)) + 1;
+          if (sameWinTabs.length > 0) {
+            targetIndex = Math.max(...sameWinTabs.map((t) => t.order)) + 1;
+          }
         }
       }
 
       if (targetWindowId === undefined) {
-        const focusedWin = await chrome.windows
-          .getLastFocused({ windowTypes: ['normal'] })
-          .catch(() => chrome.windows.getLastFocused().catch(() => undefined));
-        targetWindowId = focusedWin?.id;
+        targetWindowId = await getDefaultTargetWindowId(msg.windowId);
       }
 
       pendingWorkspaceTabContext = { workspaceId: msg.workspaceId };
@@ -2171,6 +2562,16 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       }
 
       const prevWorkspaceId = node.workspaceId;
+      const targetWs = msg.targetWorkspaceId ? findWorkspaceById(msg.targetWorkspaceId) : undefined;
+      const targetWindowId =
+        targetWs?.windowId ?? msg.targetWindowId ?? node.windowId;
+      const isCrossWindow = targetWindowId !== node.windowId;
+
+      const subtreeIds = collectSubtreeIds(state.tabs, msg.tabId);
+      if (isCrossWindow && (await ensureWindowTracked(targetWindowId))) {
+        await moveTabsToWindow(subtreeIds, targetWindowId);
+      }
+
       node.workspaceId = msg.targetWorkspaceId;
       node.parentTabId = msg.targetParentTabId;
       if (node.active) {
@@ -2187,43 +2588,36 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
         );
       }
 
-      if (prevWorkspaceId !== msg.targetWorkspaceId) {
-        if (prevWorkspaceId) {
+      if (prevWorkspaceId !== msg.targetWorkspaceId || isCrossWindow) {
+        if (prevWorkspaceId && prevWorkspaceId !== msg.targetWorkspaceId) {
           removeTabFromRootOrder(findWorkspaceById(prevWorkspaceId), msg.tabId);
         }
         // Also move subtree into target workspace so tree stays intact
-        const subtreeIds = collectSubtreeIds(state.tabs, msg.tabId);
         for (const id of subtreeIds) {
           if (state.tabs[id]) state.tabs[id].workspaceId = msg.targetWorkspaceId;
         }
-        if (msg.targetWorkspaceId) {
-          const ws = findWorkspaceById(msg.targetWorkspaceId);
-          if (ws) {
-            if (msg.targetParentTabId === null) {
-              if (msg.referenceTabId !== undefined && msg.position) {
-                insertTabInRootOrder(ws, msg.tabId, msg.referenceTabId, msg.position);
-              } else {
-                appendTabToRootOrder(ws, msg.tabId);
-              }
+        if (msg.targetWorkspaceId && targetWs) {
+          if (msg.targetParentTabId === null) {
+            if (msg.referenceTabId !== undefined && msg.position) {
+              insertTabInRootOrder(targetWs, msg.tabId, msg.referenceTabId, msg.position);
+            } else {
+              appendTabToRootOrder(targetWs, msg.tabId);
             }
-            await syncTabsToChromeGroup(ws, subtreeIds);
-            await syncWorkspaceChromeTabOrder(ws);
           }
+          await syncTabsToChromeGroup(targetWs, subtreeIds);
+          await syncWorkspaceChromeTabOrder(targetWs);
         } else {
           for (const id of subtreeIds) await ungroupChromeTab(id);
         }
-      } else if (msg.targetWorkspaceId) {
-        const ws = findWorkspaceById(msg.targetWorkspaceId);
-        if (ws) {
-          if (msg.targetParentTabId !== null) {
-            removeTabFromRootOrder(ws, msg.tabId);
-          } else if (msg.referenceTabId !== undefined && msg.position) {
-            insertTabInRootOrder(ws, msg.tabId, msg.referenceTabId, msg.position);
-          } else {
-            appendTabToRootOrder(ws, msg.tabId);
-          }
-          await syncWorkspaceChromeTabOrder(ws);
+      } else if (msg.targetWorkspaceId && targetWs) {
+        if (msg.targetParentTabId !== null) {
+          removeTabFromRootOrder(targetWs, msg.tabId);
+        } else if (msg.referenceTabId !== undefined && msg.position) {
+          insertTabInRootOrder(targetWs, msg.tabId, msg.referenceTabId, msg.position);
+        } else {
+          appendTabToRootOrder(targetWs, msg.tabId);
         }
+        await syncWorkspaceChromeTabOrder(targetWs);
       }
 
       persistAndBroadcast(true);
@@ -2312,17 +2706,22 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
         }
 
         const prevWorkspaceId = draggedTab.workspaceId;
+        const subtreeIds = collectSubtreeIds(state.tabs, draggedTab.tabId);
+        const isCrossWindow = ws.windowId !== null && draggedTab.windowId !== ws.windowId;
+        if (isCrossWindow && (await ensureWindowTracked(ws.windowId!))) {
+          await moveTabsToWindow(subtreeIds, ws.windowId!);
+        }
+
         draggedTab.workspaceId = ws.id;
         draggedTab.parentTabId = null;
         if (draggedTab.active) {
           lastActiveWorkspaceByWindow.set(draggedTab.windowId, ws.id);
         }
 
-        if (prevWorkspaceId !== ws.id) {
-          if (prevWorkspaceId) {
+        if (prevWorkspaceId !== ws.id || isCrossWindow) {
+          if (prevWorkspaceId && prevWorkspaceId !== ws.id) {
             removeTabFromRootOrder(findWorkspaceById(prevWorkspaceId), draggedTab.tabId);
           }
-          const subtreeIds = collectSubtreeIds(state.tabs, draggedTab.tabId);
           for (const id of subtreeIds) {
             if (state.tabs[id]) state.tabs[id].workspaceId = ws.id;
           }
@@ -2470,13 +2869,27 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true, groupCount: sections.length, changed: true };
     }
 
+    case 'PREVIEW_SMART_ORGANIZE': {
+      const targetWindowId = msg.windowId ?? (await getDefaultTargetWindowId());
+      return { ok: true, plan: planSmartOrganize(state, targetWindowId) };
+    }
+
     case 'SMART_ORGANIZE_UNGROUPED': {
-      const created = await trySmartGroupUngrouped(1, true);
+      const targetWindowId = msg.windowId ?? (await getDefaultTargetWindowId());
+      const currentPlan = planSmartOrganize(state, targetWindowId);
+      if (!msg.plan || JSON.stringify(msg.plan) !== JSON.stringify(currentPlan)) {
+        return { ok: false, stale: true, plan: currentPlan };
+      }
+      const created = await trySmartGroupUngrouped(1, true, targetWindowId);
       return { ok: true, created };
     }
 
     case 'LOCATE_ACTIVE_TAB': {
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const queryInfo: chrome.tabs.QueryInfo =
+        msg.windowId !== undefined
+          ? { active: true, windowId: msg.windowId }
+          : { active: true, lastFocusedWindow: true };
+      const [activeTab] = await chrome.tabs.query(queryInfo);
       if (!activeTab?.id) return { ok: false };
       const node = state.tabs[activeTab.id];
       if (!node) return { ok: false };
@@ -2495,6 +2908,7 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
         type: 'LOCATE_TAB_EFFECT',
         tabId: node.tabId,
         workspaceId: node.workspaceId,
+        windowId: node.windowId,
       });
       return { ok: true, tabId: node.tabId, workspaceId: node.workspaceId };
     }
@@ -2532,11 +2946,13 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       }
       if (Array.isArray(incoming.workspaces)) {
         // Merge workspaces' todos & metadata without breaking active Chrome groups
+        const defaultWinId = (await getDefaultTargetWindowId()) ?? null;
         const existingIds = new Set(state.workspaces.map((w) => w.id));
         for (const ws of incoming.workspaces) {
           if (!existingIds.has(ws.id)) {
             state.workspaces.push({
               ...ws,
+              windowId: defaultWinId,
               chromeGroupId: null,
               dividers: Array.isArray(ws.dividers) ? ws.dividers : [],
               rootOrder: Array.isArray(ws.rootOrder) ? ws.rootOrder : [],

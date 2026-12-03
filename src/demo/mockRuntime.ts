@@ -1,19 +1,25 @@
+import { planSmartOrganize } from '../shared/smartOrganize';
 import type { MockRuntimeBridge } from '../shared/runtime';
 import type {
   AppState,
   BroadcastEvent,
   PanelItemRef,
-  PomodoroWidget,
   RuntimeMessage,
+  SedentaryConfig,
+  SedentaryWidget,
   Workspace,
   WorkspaceColorId,
 } from '../shared/types';
 import {
-  createDefaultPomodoroConfig,
-  createDefaultPomodoroRuntime,
   createDefaultQuickLinksConfig,
+  createDefaultSedentaryConfig,
+  createDefaultSedentaryRuntime,
+  getLocalDateKey,
+  getSedentaryIntervalMs,
   isSamePanelItem,
   normalizePanelOrder,
+  recordSedentaryStandUp,
+  sanitizeSedentaryConfig,
 } from '../shared/widgets';
 import { DEMO_ICONS } from './demoIcons';
 
@@ -45,21 +51,17 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
     emit({ type: 'STATE_UPDATED', state: cloneState(state) });
   };
 
-  // Real-time pomodoro tick in demo mode
+  // Real-time sedentary timer check in demo mode
   const timer = window.setInterval(() => {
     let changed = false;
     const now = Date.now();
     for (const w of state.widgets) {
-      if (w.type === 'pomodoro' && w.runtime.status === 'running' && w.runtime.endAt) {
-        const left = Math.max(0, w.runtime.endAt - now);
-        w.runtime.remainingMs = left;
-        if (left === 0) {
-          w.runtime.status = 'idle';
-          w.runtime.endAt = null;
-          w.runtime.completedToday += 1;
-          w.runtime.remainingMs = w.config.focusMinutes * 60_000;
+      if (w.type === 'sedentary' && w.runtime.status === 'running' && w.runtime.dueAt) {
+        if (now >= w.runtime.dueAt) {
+          w.runtime.status = 'overdue';
+          w.runtime.overdueAlertCount = 1;
+          changed = true;
         }
-        changed = true;
       }
     }
     if (changed) emitState();
@@ -93,6 +95,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
           id,
           name: msg.name?.trim() || `新工作区 ${state.workspaces.length + 1}`,
           color: msg.color ?? COLORS[state.workspaces.length % COLORS.length],
+          windowId: msg.windowId ?? 1,
           chromeGroupId: null,
           collapsed: false,
           activeTab: 'tree',
@@ -387,16 +390,16 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         const now = Date.now();
         const id = `wgt_demo_${now.toString(36)}`;
         const widget =
-          msg.widgetType === 'pomodoro'
+          msg.widgetType === 'sedentary'
             ? (() => {
-                const config = createDefaultPomodoroConfig();
+                const config = createDefaultSedentaryConfig();
                 return {
                   id,
-                  type: 'pomodoro' as const,
-                  name: msg.name?.trim() || '番茄钟',
-                  color: msg.color ?? 'orange',
+                  type: 'sedentary' as const,
+                  name: msg.name?.trim() || '久坐提醒',
+                  color: msg.color ?? 'green',
                   config,
-                  runtime: createDefaultPomodoroRuntime(config, now),
+                  runtime: createDefaultSedentaryRuntime(),
                   createdAt: now,
                   updatedAt: now,
                 };
@@ -417,6 +420,41 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
+      case 'UPDATE_WIDGET': {
+        const w = state.widgets.find((item) => item.id === msg.widgetId);
+        if (w) {
+          if (typeof msg.patch.name === 'string' && msg.patch.name.trim()) {
+            w.name = msg.patch.name.trim();
+          }
+          if (msg.patch.color) {
+            w.color = msg.patch.color;
+          }
+          if (msg.patch.config && w.type === 'sedentary') {
+            const prevMinutes = w.config.intervalMinutes;
+            w.config = sanitizeSedentaryConfig({
+              ...w.config,
+              ...(msg.patch.config as Partial<SedentaryConfig>),
+            });
+            if (
+              w.config.intervalMinutes !== prevMinutes &&
+              w.runtime.status === 'running' &&
+              w.runtime.startedAt
+            ) {
+              const now = Date.now();
+              const newMs = getSedentaryIntervalMs(w.config);
+              const candidateDueAt = w.runtime.startedAt + newMs;
+              w.runtime.dueAt = candidateDueAt > now ? candidateDueAt : now + newMs;
+              w.runtime.nextReminderAt = w.runtime.dueAt;
+            }
+          } else if (msg.patch.config && w.type === 'quickLinks') {
+            w.config = { ...w.config, ...msg.patch.config };
+          }
+          w.updatedAt = Date.now();
+          emitState();
+        }
+        return { ok: true } as T;
+      }
+
       case 'DELETE_WIDGET': {
         state.widgets = state.widgets.filter((w) => w.id !== msg.widgetId);
         state.panelOrder = state.panelOrder.filter(
@@ -426,46 +464,47 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
-      case 'POMODORO_ACTION': {
+      case 'SEDENTARY_ACTION': {
         const w = state.widgets.find(
-          (item): item is PomodoroWidget => item.id === msg.widgetId && item.type === 'pomodoro'
+          (item): item is SedentaryWidget => item.id === msg.widgetId && item.type === 'sedentary'
         );
         if (w) {
           const now = Date.now();
+          const intervalMs = getSedentaryIntervalMs(w.config);
+          const today = getLocalDateKey(now);
+          let counted = false;
           if (msg.action === 'start') {
             w.runtime.status = 'running';
-            w.runtime.endAt = now + w.runtime.remainingMs;
-          } else if (msg.action === 'pause') {
-            if (w.runtime.endAt) {
-              w.runtime.remainingMs = Math.max(0, w.runtime.endAt - now);
+            w.runtime.startedAt = now;
+            w.runtime.dueAt = now + intervalMs;
+            w.runtime.startedDate = today;
+            w.runtime.overdueAlertCount = 0;
+            w.runtime.nextReminderAt = w.runtime.dueAt;
+          } else if (msg.action === 'standUp') {
+            if (w.runtime.startedAt) {
+              const satMs = Math.max(0, now - w.runtime.startedAt);
+              const recorded = recordSedentaryStandUp(w.runtime.dailyStats, satMs, now);
+              w.runtime.dailyStats = recorded.dailyStats;
+              counted = recorded.counted;
             }
-            w.runtime.status = 'paused';
-            w.runtime.endAt = null;
-          } else if (msg.action === 'reset') {
+            w.runtime.status = 'running';
+            w.runtime.startedAt = now;
+            w.runtime.dueAt = now + intervalMs;
+            w.runtime.startedDate = today;
+            w.runtime.overdueAlertCount = 0;
+            w.runtime.nextReminderAt = w.runtime.dueAt;
+          } else if (msg.action === 'stop') {
             w.runtime.status = 'idle';
-            w.runtime.endAt = null;
-            const mins =
-              w.runtime.phase === 'focus'
-                ? w.config.focusMinutes
-                : w.runtime.phase === 'shortBreak'
-                  ? w.config.shortBreakMinutes
-                  : w.config.longBreakMinutes;
-            w.runtime.remainingMs = mins * 60_000;
-          } else if (msg.action === 'switchPhase' && msg.phase) {
-            w.runtime.phase = msg.phase;
-            w.runtime.status = 'idle';
-            w.runtime.endAt = null;
-            const mins =
-              msg.phase === 'focus'
-                ? w.config.focusMinutes
-                : msg.phase === 'shortBreak'
-                  ? w.config.shortBreakMinutes
-                  : w.config.longBreakMinutes;
-            w.runtime.remainingMs = mins * 60_000;
+            w.runtime.startedAt = null;
+            w.runtime.dueAt = null;
+            w.runtime.startedDate = null;
+            w.runtime.overdueAlertCount = 0;
+            w.runtime.nextReminderAt = null;
           }
           emitState();
+          return { ok: true, counted } as unknown as T;
         }
-        return { ok: true } as T;
+        return { ok: false } as T;
       }
 
       case 'REORDER_PANEL_ITEM': {
@@ -497,33 +536,33 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: false } as T;
       }
 
+      case 'PREVIEW_SMART_ORGANIZE':
+        return { ok: true, plan: planSmartOrganize(state, msg.windowId) } as unknown as T;
+
       case 'SMART_ORGANIZE_UNGROUPED': {
-        const ungrouped = Object.values(state.tabs).filter((t) => t.workspaceId === null);
-        if (ungrouped.length === 0) {
-          return { ok: true, created: 0 } as unknown as T;
+        const plan = planSmartOrganize(state, msg.windowId);
+        if (!msg.plan || JSON.stringify(msg.plan) !== JSON.stringify(plan)) {
+          return { ok: false, stale: true, plan } as unknown as T;
         }
-        const id = `ws_smart_${Date.now().toString(36)}`;
-        const ws: Workspace = {
-          id,
-          name: '开源与技术问答',
-          color: 'green',
-          chromeGroupId: null,
-          collapsed: false,
-          activeTab: 'tree',
-          todos: [],
-          dividers: [],
-          rootOrder: ungrouped.map((t) => ({ kind: 'tab', tabId: t.tabId })),
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        for (const t of ungrouped) {
-          t.workspaceId = id;
-          t.parentTabId = null;
+        for (const [index, group] of plan.entries()) {
+          const id = `ws_smart_${Date.now().toString(36)}_${index}`;
+          const ws: Workspace = {
+            id, name: group.name, color: COLORS[index % COLORS.length],
+            windowId: group.windowId, chromeGroupId: null, collapsed: false,
+            activeTab: 'tree', todos: [], dividers: [],
+            rootOrder: group.tabs.map((tab) => ({ kind: 'tab', tabId: tab.tabId })),
+            createdAt: Date.now(), updatedAt: Date.now(),
+          };
+          for (const tab of group.tabs) {
+            state.tabs[tab.tabId].workspaceId = id;
+            state.tabs[tab.tabId].parentTabId = null;
+            state.tabs[tab.tabId].openedExternally = false;
+          }
+          state.workspaces.push(ws);
         }
-        state.workspaces.push(ws);
         state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
         emitState();
-        return { ok: true, created: 1 } as unknown as T;
+        return { ok: true, created: plan.length } as unknown as T;
       }
 
       case 'OPEN_QUICK_LINK':

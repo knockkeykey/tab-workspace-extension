@@ -95,6 +95,7 @@ export function createInitialState(): AppState {
     widgets: [],
     panelOrder: [],
     tabs: {},
+    windows: [],
     archives: [],
     settings: createDefaultSettings(),
   };
@@ -120,6 +121,7 @@ export async function loadAppState(): Promise<AppState> {
   const workspaces = Array.isArray(saved.workspaces)
     ? saved.workspaces.map((w) => ({
         ...w,
+        windowId: typeof w.windowId === 'number' ? w.windowId : null,
         dividers: Array.isArray(w.dividers) ? w.dividers : [],
         rootOrder: Array.isArray(w.rootOrder) ? w.rootOrder : [],
       }))
@@ -139,6 +141,7 @@ export async function loadAppState(): Promise<AppState> {
     widgets,
     panelOrder,
     tabs: saved.tabs && typeof saved.tabs === 'object' ? saved.tabs : {},
+    windows: [],
     archives: Array.isArray(saved.archives) ? saved.archives : [],
     settings: {
       ...defaults.settings,

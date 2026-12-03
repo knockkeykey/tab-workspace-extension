@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
-import { WORKSPACE_COLORS } from '../../shared/colors';
+import { MoreHorizontal, Trash2 } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
 import type { PanelItemRef, PanelWidget } from '../../shared/types';
 import { isSamePanelItem } from '../../shared/widgets';
@@ -228,37 +227,6 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
 
           {menuOpen && (
             <div className="popover-menu">
-              <button
-                className="popover-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setRenaming(true);
-                }}
-              >
-                <Pencil size={13} />
-                <span>重命名</span>
-              </button>
-
-              <div className="popover-divider" />
-              <div className="color-picker-row">
-                {WORKSPACE_COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    className={`color-swatch ${widget.color === c.id ? 'is-selected' : ''}`}
-                    style={{ background: c.hex }}
-                    title={c.label}
-                    onClick={async () => {
-                      await sendMessage({
-                        type: 'UPDATE_WIDGET',
-                        widgetId: widget.id,
-                        patch: { color: c.id },
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-              <div className="popover-divider" />
-
               <button className="popover-item is-danger" onClick={handleDelete}>
                 <Trash2 size={13} />
                 <span>移除小组件</span>

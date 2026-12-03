@@ -9,6 +9,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  MousePointer2,
   PenTool,
   RotateCcw,
 } from 'lucide-react';
@@ -30,7 +31,7 @@ interface DoodleNote {
   align: 'left' | 'right';
   /** CSS selector inside the promo canvas to auto-anchor the arrow tip */
   targetSelector: string;
-  targetEdge: 'left' | 'right' | 'top' | 'bottom';
+  targetEdge: 'left' | 'right' | 'top' | 'bottom' | 'center';
   targetOffset?: [number, number];
   fallbackTip: [number, number];
   /** Optional second target for a forked 2-arrow line */
@@ -59,7 +60,6 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       {
         id: 'c1_tree',
         text: '父子页面自动成树',
-        sub: '从当前页点开自动归入子级，点箭头随时折叠整支链路',
         x: 78,
         y: 162,
         width: 356,
@@ -90,8 +90,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       },
       {
         id: 'c1_tags',
-        text: '4 档同色系自动标签',
-        sub: '按 URL / DOM 自动打标，深浅随工作区色系自适应',
+        text: '自动/手动打标签',
         x: 960,
         y: 164,
         width: 360,
@@ -104,22 +103,6 @@ const PROMO_SCENES: PromoSceneConfig[] = [
         curveSign: -1,
         accent: 'blue',
       },
-      {
-        id: 'c1_flat',
-        text: '平级结构清爽并列',
-        sub: '',
-        x: 960,
-        y: 432,
-        width: 360,
-        rotate: -2,
-        align: 'left',
-        targetSelector: '#tab-row-2001 .tag-pill',
-        targetEdge: 'right',
-        targetOffset: [6, 12],
-        fallbackTip: [868, 490],
-        curveSign: 1,
-        accent: 'purple',
-      },
     ],
   },
   {
@@ -131,7 +114,6 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       {
         id: 'c2_chrome',
         text: '浏览器分组 ＝ 侧边栏工作区',
-        sub: '同色同名，改名、换色、折叠双向实时同步',
         x: 24,
         y: 86,
         width: 288,
@@ -145,33 +127,15 @@ const PROMO_SCENES: PromoSceneConfig[] = [
         accent: 'blue',
       },
       {
-        id: 'c2_dedup',
-        text: '重复链接自动防重',
-        sub: '再点开同一个网页，直接跳回原标签',
-        x: 1086,
-        y: 68,
-        width: 288,
-        rotate: 2,
-        align: 'left',
-        targetSelector: '.mock-dedup-chip',
-        targetEdge: 'right',
-        targetOffset: [6, 0],
-        fallbackTip: [1034, 74],
-        curveSign: -1,
-        accent: 'teal',
-      },
-      {
         id: 'c2_smart',
-        text: '未分组一键整理',
-        sub: '零散打开的网页，点一下自动按规则分好组',
+        text: '一键整理标签页',
         x: 1086,
         y: 358,
         width: 288,
         rotate: -2,
         align: 'left',
-        targetSelector: '.smart-btn',
-        targetEdge: 'right',
-        targetOffset: [6, 0],
+        targetSelector: '#ungrouped-card button[aria-label="智能整理未分组标签"]',
+        targetEdge: 'center',
         fallbackTip: [1028, 396],
         curveSign: 1,
         accent: 'orange',
@@ -187,7 +151,6 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       {
         id: 'c3_opt',
         text: '按住 Shift / Alt 关整棵子树',
-        sub: 'Mac / Windows 通用，批量清理整支调研分支',
         x: 72,
         y: 214,
         width: 364,
@@ -202,26 +165,21 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       },
       {
         id: 'c3_head',
-        text: '在工作区内新建标签页 & 按域名整理',
-        sub: '点 + 区内直接开新页；点 ✨ 同域名自动归组',
+        text: '在工作区内新建标签页',
         x: 944,
         y: 66,
         width: 400,
         rotate: 1,
         align: 'left',
-        targetSelector: '#ws-card-ws_dev .ws-header-right button:nth-child(2)',
-        targetEdge: 'top',
-        targetOffset: [0, -1],
-        secondaryTargetSelector: '#ws-card-ws_dev .ws-header-right button:nth-child(1)',
-        secondaryTargetEdge: 'top',
-        secondaryTargetOffset: [0, -1],
+        targetSelector: '#ws-card-ws_dev button[title="在工作区中新建标签页"]',
+        targetEdge: 'center',
         fallbackTip: [840, 124],
         curveSign: -1,
         accent: 'blue',
       },
       {
         id: 'c3_row',
-        text: '单行 4 枚高频操作',
+        text: '单行 4 个高频操作',
         sub: '1. 新建子标签\n2. 复制副本\n3. 手动打标签\n4. 关闭标签',
         x: 960,
         y: 196,
@@ -237,8 +195,8 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       },
       {
         id: 'c3_menu',
-        text: '换色 · 分隔线 · 一键归档',
-        sub: '归档释放内存，整棵树与待办随时恢复',
+        text: '工作区管理',
+        sub: '1. 换色\n2. 添加分隔线\n3. 一键归档',
         x: 960,
         y: 392,
         width: 360,
@@ -260,9 +218,22 @@ const PROMO_SCENES: PromoSceneConfig[] = [
     defaultBg: 'mint',
     notes: [
       {
+        id: 'c4_create',
+        text: '添加工作区 / 小组件',
+        x: 960,
+        y: 28,
+        width: 360,
+        rotate: -1,
+        align: 'left',
+        targetSelector: 'button[title="新建工作区或小组件"]',
+        targetEdge: 'center',
+        fallbackTip: [812, 77],
+        curveSign: -1,
+        accent: 'orange',
+      },
+      {
         id: 'c4_grid',
         text: '高频网站一键直达',
-        sub: 'GitHub / Figma / Notion 等常用站点固定网格',
         x: 78,
         y: 174,
         width: 356,
@@ -276,47 +247,29 @@ const PROMO_SCENES: PromoSceneConfig[] = [
         accent: 'teal',
       },
       {
-        id: 'c4_pomo',
-        text: '25 分钟深度番茄钟',
-        sub: '专注 / 短休 / 长休自由切换，实时倒计时',
+        id: 'c4_sedentary',
+        text: '久坐倒计时',
         x: 78,
         y: 382,
         width: 356,
         rotate: -1,
         align: 'right',
-        targetSelector: '.pomo-time',
+        targetSelector: '.sedentary-time',
         targetEdge: 'left',
         targetOffset: [-8, 0],
         fallbackTip: [544, 418],
         curveSign: 1,
-        accent: 'orange',
-      },
-      {
-        id: 'c4_add',
-        text: '一键收藏当前网页',
-        sub: '支持自定义图标、1~6 行布局与拖拽排序',
-        x: 960,
-        y: 102,
-        width: 360,
-        rotate: 2,
-        align: 'left',
-        targetSelector: '.widget-header .ws-header-right',
-        targetEdge: 'right',
-        targetOffset: [6, 0],
-        fallbackTip: [868, 134],
-        curveSign: -1,
-        accent: 'blue',
+        accent: 'teal',
       },
       {
         id: 'c4_today',
-        text: '今日专注统计 & 提示音',
-        sub: '小组件与工作区可自由上下拖拽排布',
+        text: '提前起身也能一键重计',
         x: 960,
         y: 384,
         width: 360,
         rotate: -2,
         align: 'left',
-        targetSelector: '.pomo-phase-pills',
+        targetSelector: '.sedentary-primary-btn',
         targetEdge: 'right',
         targetOffset: [6, 0],
         fallbackTip: [868, 414],
@@ -365,19 +318,58 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       },
       {
         id: 'c5_local',
-        text: '内置月历',
-        sub: '',
+        text: '工作区专属待办月历',
+        sub: '左链接树，右待办月历',
         x: 1086,
-        y: 222,
+        y: 62,
         width: 288,
         rotate: 2,
         align: 'left',
-        targetSelector: '.center-todo-frame[data-theme="dark"] .todo-cal-card',
-        targetEdge: 'right',
-        targetOffset: [6, 0],
-        fallbackTip: [1034, 240],
+        targetSelector: '.center-todo-frame[data-theme="dark"] .ws-segmented button:nth-child(2)',
+        targetEdge: 'center',
+        fallbackTip: [928, 64],
         curveSign: -1,
         accent: 'teal',
+      },
+    ],
+  },
+  {
+    id: 'quick-drop',
+    order: '06',
+    label: '06 快速拖入工作区',
+    defaultBg: 'paper',
+    notes: [
+      {
+        id: 'c6_drag',
+        text: '拖出原区域，快捷栏即展开',
+        x: 34, y: 244, width: 320, rotate: -2, align: 'right',
+        targetSelector: '#tab-row-1005', targetEdge: 'left',
+        targetOffset: [-4, 0], fallbackTip: [456, 320],
+        curveSign: -1, accent: 'orange',
+      },
+      {
+        id: 'c6_current',
+        text: '当前工作区自动避让',
+        x: 1050, y: 58, width: 316, rotate: -1, align: 'left',
+        targetSelector: '.quick-drop-chip.is-current', targetEdge: 'right',
+        targetOffset: [5, 0], fallbackTip: [954, 146],
+        curveSign: 1, accent: 'teal',
+      },
+      {
+        id: 'c6_target',
+        text: '对准目标，松手即归位',
+        x: 1050, y: 210, width: 316, rotate: 2, align: 'left',
+        targetSelector: '.quick-drop-chip[data-ws-color="purple"]', targetEdge: 'right',
+        targetOffset: [5, 0], fallbackTip: [954, 178],
+        curveSign: -1, accent: 'purple',
+      },
+      {
+        id: 'c6_more',
+        text: '拖入即可新建工作区',
+        x: 1050, y: 380, width: 316, rotate: -2, align: 'left',
+        targetSelector: '.quick-drop-chip.is-new', targetEdge: 'right',
+        targetOffset: [5, 0], fallbackTip: [954, 290],
+        curveSign: 1, accent: 'blue',
       },
     ],
   },
@@ -389,6 +381,12 @@ const ACCENT_COLORS: Record<NonNullable<DoodleNote['accent']>, { light: string; 
   purple: { light: '#7c3aed', dark: '#c084fc' },
   teal: { light: '#0d9488', dark: '#2dd4bf' },
 };
+
+function renderPromoText(text: string) {
+  return text.split(/([0-9][0-9.:]*|&)/g).map((part, index) =>
+    index % 2 ? <span key={index} className="promo-standard-glyph">{part}</span> : part
+  );
+}
 
 function computeArrowPath(
   noteX: number,
@@ -430,9 +428,11 @@ function computeArrowPath(
   return { d, angleDeg };
 }
 
-function renderArrowHead(tipX: number, tipY: number, angleDeg: number, color: string) {
+function renderArrowHead(
+  tipX: number, tipY: number, angleDeg: number, color: string,
+  len = 12, strokeWidth = 2.6
+) {
   const rad = (angleDeg * Math.PI) / 180;
-  const len = 12;
   const spread = 0.46;
   const x1 = tipX - len * Math.cos(rad - spread);
   const y1 = tipY - len * Math.sin(rad - spread);
@@ -443,7 +443,7 @@ function renderArrowHead(tipX: number, tipY: number, angleDeg: number, color: st
       d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${tipX.toFixed(1)} ${tipY.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`}
       fill="none"
       stroke={color}
-      strokeWidth="2.6"
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
     />
@@ -492,10 +492,19 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [previewScale, setPreviewScale] = useState(0.8);
 
-  const scene = useMemo(
-    () => PROMO_SCENES.find((s) => s.id === sceneId) ?? PROMO_SCENES[0],
-    [sceneId]
-  );
+  const scene = useMemo(() => {
+    const selected = PROMO_SCENES.find((s) => s.id === sceneId) ?? PROMO_SCENES[0];
+    if (sceneId !== 'quick-drop' || canvasSize !== '1280x800') return selected;
+    return {
+      ...selected,
+      notes: selected.notes.map((note, index) => ({
+        ...note,
+        x: index === 0 ? 24 : 960,
+        y: [300, 130, 320, 550][index],
+        width: index === 0 ? 280 : 292,
+      })),
+    };
+  }, [sceneId, canvasSize]);
 
   const [canvasW, canvasH] = canvasSize === '1400x560' ? [1400, 560] : [1280, 800];
 
@@ -539,7 +548,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     const nextSec: Record<string, [number, number]> = {};
     const measureOne = (
       selector: string,
-      edge: 'left' | 'right' | 'top' | 'bottom',
+      edge: DoodleNote['targetEdge'],
       offset?: [number, number]
     ): [number, number] | null => {
       const target = canvasEl.querySelector(selector) as HTMLElement | null;
@@ -557,9 +566,12 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
       } else if (edge === 'top') {
         px = tRect.left + tRect.width / 2;
         py = tRect.top;
-      } else {
+      } else if (edge === 'bottom') {
         px = tRect.left + tRect.width / 2;
         py = tRect.bottom;
+      } else {
+        px = tRect.left + tRect.width / 2;
+        py = tRect.top + tRect.height / 2;
       }
       const [ox, oy] = offset ?? [0, 0];
       return [
@@ -737,7 +749,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     try {
       for (let i = 0; i < PROMO_SCENES.length; i++) {
         const item = PROMO_SCENES[i];
-        setStatusMsg(`正在导出第 ${i + 1}/5 张（${item.label}）…`);
+        setStatusMsg(`正在导出第 ${i + 1}/${PROMO_SCENES.length} 张（${item.label}）…`);
         setSceneId(item.id);
         setBgStyle(item.defaultBg);
         await new Promise((r) => window.setTimeout(r, 320));
@@ -748,7 +760,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
       }
       setSceneId(prevScene);
       setBgStyle(prevBg);
-      setStatusMsg(`全部 5 张 ${canvasW * exportScale}×${canvasH * exportScale} PNG 导出完成`);
+      setStatusMsg(`全部 ${PROMO_SCENES.length} 张 ${canvasW * exportScale}×${canvasH * exportScale} PNG 导出完成`);
       window.setTimeout(() => setStatusMsg(''), 3200);
     } catch (err) {
       console.error('Batch export failed:', err);
@@ -773,7 +785,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
       {!chromeHidden && (
         <div className="promo-toolbar">
           <div className="promo-toolbar-group">
-            <span className="promo-tb-label">5 张套图</span>
+            <span className="promo-tb-label">{PROMO_SCENES.length} 张套图</span>
             <div className="promo-seg">
               {PROMO_SCENES.map((s) => (
                 <button
@@ -913,10 +925,10 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
               className="promo-export-all-btn"
               disabled={exporting}
               onClick={handleExportAll}
-              title="依次自动导出全部 5 张宣传图 PNG"
+              title={`依次自动导出全部 ${PROMO_SCENES.length} 张宣传图 PNG`}
             >
               <Layers size={14} />
-              <span>一键导出 5 张</span>
+              <span>一键导出 {PROMO_SCENES.length} 张</span>
             </button>
           </div>
         </div>
@@ -996,7 +1008,6 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                     <Lock size={11} />
                     <span>github.com/tabspace/extension/pull/148</span>
                   </div>
-                  <span className="mock-dedup-chip">重复链接自动防重</span>
                 </div>
 
                 <div className="mock-chrome-body">
@@ -1045,7 +1056,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
               </div>
             ) : (
               <div
-                className={`center-single-panel ${
+                className={`center-single-panel ${scene.id === 'quick-drop' ? 'promo-quick-drop-panel' : ''} ${
                   scene.id === 'workspace-actions' ? 'promo-reveal-row-actions' : ''
                 }`}
               >
@@ -1066,20 +1077,31 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       forceOpenMenuWorkspaceId={
                         scene.id === 'workspace-actions' ? 'ws_ai' : undefined
                       }
+                      demoQuickDropTabId={scene.id === 'quick-drop' ? 1005 : undefined}
+                      forceOpenAddMenu={scene.id === 'widgets'}
                     />
                   </div>
                 </div>
               </div>
             )}
 
+            {scene.id === 'quick-drop' && (
+              <div className="promo-drag-preview" aria-label="拖动中的标签页示意">
+                <GripHorizontal size={14} />
+                <img src={DEMO_ICONS.figma} alt="" />
+                <span>TabSpace 2.0 组件设计规范</span>
+                <MousePointer2 className="promo-drag-cursor" size={30} fill="currentColor" />
+              </div>
+            )}
+
             {/* ==================== Auto-Anchored + Draggable Handwritten Doodles ==================== */}
-            {showDoodles && canvasSize === '1400x560' && (
+            {showDoodles && (canvasSize === '1400x560' || sceneId === 'quick-drop') && (
               <div className="promo-doodle-layer">
                 <svg
                   className="promo-doodle-svg"
-                  viewBox="0 0 1400 560"
-                  width="1400"
-                  height="560"
+                  viewBox={`0 0 ${canvasW} ${canvasH}`}
+                  width={canvasW}
+                  height={canvasH}
                 >
                   {/* Single clean 1-to-1 sync curve for Scene 02 (Blue Top Group <-> Blue Workspace) */}
                   {scene.id === 'browser-groups' &&
@@ -1111,6 +1133,38 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                     const secTip = autoSecondaryTips[note.id];
                     const isTopNote = note.targetEdge === 'top' && !note.secondaryTargetSelector;
 
+                    if (scene.id === 'quick-drop') {
+                      const direction = note.align === 'right' ? 1 : -1;
+                      const sx = direction === 1 ? pos.x + note.width + 14 : pos.x - 16;
+                      const sy = pos.y + 16;
+                      const bracketX = secTip ? Math.max(tip[0], secTip[0]) + 10 : 0;
+                      const tx = secTip ? bracketX + 4 : tip[0];
+                      const ty = secTip ? (tip[1] + secTip[1]) / 2 : tip[1];
+                      const reach = Math.min(48, Math.abs(tx - sx) * 0.5);
+                      const cx = sx + direction * reach;
+                      const d = `M ${sx} ${sy} Q ${cx} ${sy}, ${tx} ${ty}`;
+                      const angle = Math.atan2(ty - sy, tx - cx) * 180 / Math.PI;
+                      return (
+                        <g key={note.id} data-promo-arrow={note.id}>
+                          {secTip && (
+                            <path
+                              d={`M ${bracketX - 7} ${Math.min(tip[1], secTip[1]) - 10} H ${bracketX} V ${Math.max(tip[1], secTip[1]) + 10} H ${bracketX - 7}`}
+                              fill="none" stroke={strokeColor} strokeWidth="1.5"
+                              strokeLinecap="round" strokeLinejoin="round" opacity="0.65"
+                            />
+                          )}
+                          <path d={d} fill="none" stroke={strokeColor} strokeWidth="1.7" strokeLinecap="round" />
+                          {renderArrowHead(tx, ty, angle, strokeColor, 7, 1.7)}
+                          {!exporting && (
+                            <circle
+                              cx={tip[0]} cy={tip[1]} r="11" className="doodle-tip-handle"
+                              onPointerDown={(e) => startDragTip(e, note, tip)}
+                            />
+                          )}
+                        </g>
+                      );
+                    }
+
                     // True Y-shaped forked arrow when two targets exist (one stem -> two clean downward prongs)
                     if (secTip) {
                       const sx = note.align === 'right' ? pos.x + note.width + 8 : pos.x - 8;
@@ -1121,7 +1175,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       const prong1D = `M ${forkX} ${forkY} Q ${tip[0]} ${forkY + 6} ${tip[0]} ${tip[1]}`;
                       const prong2D = `M ${forkX} ${forkY} Q ${secTip[0]} ${forkY + 6} ${secTip[0]} ${secTip[1]}`;
                       return (
-                        <g key={note.id}>
+                        <g key={note.id} data-promo-arrow={note.id}>
                           <path
                             d={stemD}
                             fill="none"
@@ -1168,7 +1222,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                       isTopNote
                     );
                     return (
-                      <g key={note.id}>
+                      <g key={note.id} data-promo-arrow={note.id}>
                         {/* Subtle anchor halo & dot right at the target control edge */}
                         <circle cx={tip[0]} cy={tip[1]} r="7" fill={strokeColor} opacity="0.16" />
                         <circle cx={tip[0]} cy={tip[1]} r="3.2" fill={strokeColor} />
@@ -1208,6 +1262,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                   return (
                     <div
                       key={note.id}
+                      data-promo-note={note.id}
                       className={`doodle-note align-${note.align}`}
                       style={{
                         left: pos.x,
@@ -1241,7 +1296,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                           }))
                         }
                       >
-                        {text}
+                        {renderPromoText(text)}
                       </div>
                       {sub && (
                         <div
@@ -1258,7 +1313,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                             }))
                           }
                         >
-                          {sub}
+                          {renderPromoText(sub)}
                         </div>
                       )}
                     </div>

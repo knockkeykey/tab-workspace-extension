@@ -24,6 +24,9 @@ interface TabTreeProps {
   items?: TreeTabItem[];
   rows?: WorkspaceTreeRow[];
   workspaceId: string | null;
+  currentWindowId?: number | null;
+  windowLabelMap?: Map<number, string>;
+  showWindowBadge?: boolean;
   locatedTabId: number | null;
   draggedTabId: number | null;
   draggedDivider?: { workspaceId: string; dividerId: string } | null;
@@ -59,6 +62,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
   items,
   rows,
   workspaceId,
+  currentWindowId = null,
+  windowLabelMap,
+  showWindowBadge = false,
   locatedTabId,
   draggedTabId,
   draggedDivider = null,
@@ -376,13 +382,23 @@ export const TabTree: React.FC<TabTreeProps> = ({
       activeTabDrop !== null && (activeTabDrop.mode === 'before' || activeTabDrop.mode === 'after');
     const indicatorLeft = isDropLine ? (activeTabDrop.targetDepth - depth) * INDENT_STEP : 0;
 
+    const isPrimaryActive =
+      node.active && (currentWindowId === null || node.windowId === currentWindowId);
+    const isSecondaryActive =
+      node.active && currentWindowId !== null && node.windowId !== currentWindowId;
+    const windowBadgeLabel =
+      showWindowBadge && currentWindowId !== null && node.windowId !== currentWindowId
+        ? windowLabelMap?.get(node.windowId)
+        : undefined;
+
     return (
       <div className="tree-branch" key={node.tabId}>
         <div
           id={`tab-row-${node.tabId}`}
           className={[
             'tab-row',
-            node.active ? 'is-active' : '',
+            isPrimaryActive ? 'is-active' : '',
+            isSecondaryActive ? 'is-window-active' : '',
             node.discarded ? 'is-discarded' : '',
             isLocated ? 'locate-pulse' : '',
             isNestOver ? 'drag-over-tab' : '',
@@ -484,6 +500,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                   tabId: dragged.tabId,
                   targetWorkspaceId: workspaceId,
                   targetParentTabId: target.targetParentTabId,
+                  targetWindowId: node.windowId,
                   referenceTabId: target.referenceTabId,
                   position: target.mode,
                 });
@@ -494,6 +511,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 tabId: dragged.tabId,
                 targetWorkspaceId: workspaceId,
                 targetParentTabId: target.targetParentTabId,
+                targetWindowId: node.windowId,
               });
             }
             onDragEndTab();
@@ -544,6 +562,12 @@ export const TabTree: React.FC<TabTreeProps> = ({
           <span className="tab-title" title={`${node.title}\n${node.url}`}>
             {node.title || node.url || '新标签页'}
           </span>
+
+          {windowBadgeLabel && (
+            <span className="tab-window-badge" title={`位于 ${windowBadgeLabel}`}>
+              {windowBadgeLabel}
+            </span>
+          )}
 
           {node.audible && (
             <span className="tab-status-icon" title={node.muted ? '已静音' : '正在播放音频'}>

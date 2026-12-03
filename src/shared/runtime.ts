@@ -37,7 +37,7 @@ export function subscribeEvents(handler: (event: BroadcastEvent) => void): () =>
       evt &&
       (evt.type === 'STATE_UPDATED' ||
         evt.type === 'LOCATE_TAB_EFFECT' ||
-        evt.type === 'POMODORO_FINISHED')
+        evt.type === 'SEDENTARY_REMINDER')
     ) {
       handler(evt);
     }

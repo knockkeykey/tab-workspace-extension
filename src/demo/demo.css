@@ -378,6 +378,69 @@
   align-items: stretch;
 }
 
+/* Freeze the real quick-drop UI at its hover moment for the exportable scene. */
+.promo-quick-drop-panel {
+  left: 420px;
+  width: 560px;
+}
+
+.scene-quick-drop .quick-drop-dock {
+  animation: none;
+}
+
+.scene-quick-drop .quick-drop-chip[data-ws-color="purple"] {
+  border-color: var(--ws-accent);
+  background: rgba(var(--ws-rgb), 0.15);
+  box-shadow: 0 0 0 2px rgba(var(--ws-rgb), 0.22);
+}
+
+.scene-quick-drop #tab-row-1005 {
+  opacity: 0.4;
+}
+
+.promo-drag-preview {
+  position: absolute;
+  left: 628px;
+  top: 208px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff;
+  color: #1d1d1f;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+  font-size: 12px;
+  transform: rotate(-4deg);
+  pointer-events: none;
+}
+
+.promo-drag-preview img {
+  width: 16px;
+  height: 16px;
+}
+
+.promo-drag-cursor {
+  position: absolute;
+  right: 0;
+  top: -24px;
+  color: #7c3aed;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+
+.size-1280x800 .promo-quick-drop-panel {
+  left: 360px;
+  top: 80px;
+  bottom: 80px;
+}
+
+.size-1280x800 .promo-drag-preview {
+  left: 568px;
+  top: 268px;
+}
+
 /* Scene 3: Force reveal hover actions on active row */
 .promo-reveal-row-actions #tab-row-1001 {
   background: rgba(0, 122, 255, 0.12);
@@ -607,16 +670,6 @@
 .center-chrome-window[data-theme="dark"] .mock-url-pill {
   background: #2c2d33;
   color: #a1a1aa;
-}
-
-.mock-dedup-chip {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(16, 185, 129, 0.14);
-  color: #059669;
-  white-space: nowrap;
 }
 
 .mock-chrome-body {
@@ -1076,6 +1129,11 @@
 
 .doodle-note.align-right {
   text-align: right;
+}
+
+.promo-standard-glyph {
+  font-family: var(--font-sans);
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .doodle-note.align-left {

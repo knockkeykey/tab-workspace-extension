@@ -5,34 +5,58 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  CircleHelp,
   LayoutGrid,
   Link2,
   LocateFixed,
+  PersonStanding,
   Plus,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
-  Timer,
   X,
 } from 'lucide-react';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
+import type { SmartOrganizeGroup } from '../shared/smartOrganize';
+import { SmartOrganizeDialog } from './components/SmartOrganizeDialog';
 import { applyTheme } from '../shared/theme';
 import { buildTabTree } from '../shared/tree';
-import type { AppState, PanelItemRef, PanelWidget, TabNode, WidgetType, Workspace } from '../shared/types';
+import type {
+  AppState,
+  PanelItemRef,
+  PanelWidget,
+  TabNode,
+  WidgetType,
+  WindowInfo,
+  Workspace,
+} from '../shared/types';
 import {
   getWidgetCatalogEntry,
   isSamePanelItem,
   normalizePanelOrder,
-  POMODORO_PHASE_LABELS,
   WIDGET_CATALOG,
 } from '../shared/widgets';
-import { playPomodoroChime, PomodoroWidget } from './components/PomodoroWidget';
+import { playSedentaryChime, SedentaryWidget } from './components/SedentaryWidget';
 import { QuickDropDock } from './components/QuickDropDock';
 import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
 import './sidepanel.css';
+
+function toChineseNumeral(n: number): string {
+  const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  if (n < 10) return digits[n] ?? String(n);
+  if (n === 10) return '十';
+  if (n < 20) return `十${digits[n - 10]}`;
+  if (n < 100) {
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return `${digits[tens]}十${ones > 0 ? digits[ones] : ''}`;
+  }
+  return String(n);
+}
 
 function matchesTabQuery(node: TabNode, q: string): boolean {
   if (node.title.toLowerCase().includes(q)) return true;
@@ -48,6 +72,8 @@ export interface SidePanelAppProps {
   staticState?: AppState;
   initialSearchQuery?: string;
   forceOpenMenuWorkspaceId?: string;
+  demoQuickDropTabId?: number;
+  forceOpenAddMenu?: boolean;
 }
 
 export const App: React.FC<SidePanelAppProps> = ({
@@ -56,12 +82,21 @@ export const App: React.FC<SidePanelAppProps> = ({
   staticState,
   initialSearchQuery = '',
   forceOpenMenuWorkspaceId,
+  demoQuickDropTabId,
+  forceOpenAddMenu = false,
 }) => {
   const [state, setState] = useState<AppState | null>(staticState ?? null);
-  const [ungroupedCollapsed, setUngroupedCollapsed] = useState(false);
+  const [currentWindowId, setCurrentWindowId] = useState<number | null>(null);
+  const [isIncognitoWindow, setIsIncognitoWindow] = useState(false);
+  const [viewScope, setViewScope] = useState<'current' | number>('current');
+  const [dragOverWindowId, setDragOverWindowId] = useState<number | null>(null);
+  const [ungroupedCollapsedByWindow, setUngroupedCollapsedByWindow] = useState<Record<string, boolean>>({});
   const [locatedTabId, setLocatedTabId] = useState<number | null>(null);
   const [locatedWorkspaceId, setLocatedWorkspaceId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [smartHelpOpen, setSmartHelpOpen] = useState(false);
+  const [smartBusy, setSmartBusy] = useState(false);
+  const smartLock = useRef(false);
   const [draggedTabId, setDraggedTabId] = useState<number | null>(null);
   const [quickDropVisible, setQuickDropVisible] = useState(false);
   const [draggedDivider, setDraggedDivider] = useState<{
@@ -74,6 +109,7 @@ export const App: React.FC<SidePanelAppProps> = ({
     position: 'before' | 'after';
   } | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const showAddMenu = addMenuOpen || (demoMode && forceOpenAddMenu);
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const locateTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -86,14 +122,44 @@ export const App: React.FC<SidePanelAppProps> = ({
     }
   }, [staticState]);
 
+  const isUngroupedCollapsed = (winKey: string) => Boolean(ungroupedCollapsedByWindow[winKey]);
+  const setUngroupedCollapsedFor = (winKey: string, collapsed: boolean) => {
+    setUngroupedCollapsedByWindow((prev) => ({ ...prev, [winKey]: collapsed }));
+  };
+  const toggleUngroupedCollapsedFor = (winKey: string) => {
+    setUngroupedCollapsedByWindow((prev) => ({ ...prev, [winKey]: !prev[winKey] }));
+  };
+
+  useEffect(() => {
+    if (embedded || staticState) return;
+    if (typeof chrome !== 'undefined' && chrome.windows?.getCurrent) {
+      chrome.windows
+        .getCurrent()
+        .then((win) => {
+          if (win.id !== undefined) setCurrentWindowId(win.id);
+          if (win.incognito) setIsIncognitoWindow(true);
+        })
+        .catch(() => {});
+    }
+  }, [embedded, staticState]);
+
   const showToast = (text: string) => {
     setToast(text);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   };
 
-  const triggerLocateEffect = (tabId: number, workspaceId: string | null, toastText?: string) => {
-    if (workspaceId === null) setUngroupedCollapsed(false);
+  const triggerLocateEffect = (
+    tabId: number,
+    workspaceId: string | null,
+    toastText?: string,
+    targetWindowId?: number
+  ) => {
+    if (workspaceId === null) {
+      const key = targetWindowId !== undefined ? String(targetWindowId) : 'default';
+      setUngroupedCollapsedFor(key, false);
+      setUngroupedCollapsedFor('default', false);
+    }
     setLocatedTabId(tabId);
     setLocatedWorkspaceId(workspaceId);
     if (toastText) showToast(toastText);
@@ -123,7 +189,14 @@ export const App: React.FC<SidePanelAppProps> = ({
         setState(evt.state);
         if (!embedded) applyTheme(evt.state.settings.theme);
       } else if (evt.type === 'LOCATE_TAB_EFFECT') {
-        triggerLocateEffect(evt.tabId, evt.workspaceId, evt.toast);
+        if (
+          evt.windowId !== undefined &&
+          currentWindowId !== null &&
+          evt.windowId !== currentWindowId
+        ) {
+          return;
+        }
+        triggerLocateEffect(evt.tabId, evt.workspaceId, evt.toast, evt.windowId);
       } else if (evt.type === 'CLOSE_SIDE_PANEL') {
         if (embedded) return;
         if (evt.windowId !== undefined && typeof chrome !== 'undefined' && chrome.windows?.getCurrent) {
@@ -138,14 +211,16 @@ export const App: React.FC<SidePanelAppProps> = ({
         } else {
           window.close();
         }
-      } else if (evt.type === 'POMODORO_FINISHED') {
-        if (evt.soundEnabled) playPomodoroChime();
-        const finishedLabel = POMODORO_PHASE_LABELS[evt.finishedPhase];
-        const nextLabel = POMODORO_PHASE_LABELS[evt.nextPhase];
-        showToast(`${evt.widgetName}：${finishedLabel}结束，下一阶段 ${nextLabel}`);
+      } else if (evt.type === 'SEDENTARY_REMINDER') {
+        if (evt.soundEnabled) playSedentaryChime();
+        showToast(
+          evt.overdueMinutes > 0
+            ? `${evt.widgetName}：已超时 ${evt.overdueMinutes} 分钟，该起身活动了`
+            : `${evt.widgetName}：时间到了，起来活动一下吧`
+        );
       }
     });
-  }, [staticState, embedded]);
+  }, [staticState, embedded, currentWindowId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -246,6 +321,56 @@ export const App: React.FC<SidePanelAppProps> = ({
     };
   }, [addMenuOpen]);
 
+  const { orderedWindows, windowLabelMap } = useMemo(() => {
+    const raw = state?.windows ?? [];
+    const list: Array<WindowInfo & { label: string; isCurrent: boolean }> = [];
+    const labelMap = new Map<number, string>();
+
+    const sorted = [...raw].sort((a, b) => a.order - b.order);
+    const currentWin =
+      currentWindowId !== null ? sorted.find((w) => w.windowId === currentWindowId) : undefined;
+    const others = sorted.filter((w) => w.windowId !== currentWindowId);
+
+    if (currentWin) {
+      list.push({ ...currentWin, label: '当前窗口', isCurrent: true });
+      labelMap.set(currentWin.windowId, '当前窗口');
+    }
+    others.forEach((w, idx) => {
+      const label = `窗口${toChineseNumeral(idx + 2)}`;
+      list.push({ ...w, label, isCurrent: false });
+      labelMap.set(w.windowId, label);
+    });
+
+    return { orderedWindows: list, windowLabelMap: labelMap };
+  }, [state?.windows, currentWindowId]);
+
+  const isMultiWindow = orderedWindows.length >= 2;
+
+  useEffect(() => {
+    if (!isMultiWindow && viewScope !== 'current') {
+      setViewScope('current');
+      return;
+    }
+    if (
+      typeof viewScope === 'number' &&
+      !orderedWindows.some((w) => w.windowId === viewScope)
+    ) {
+      setViewScope('current');
+    }
+  }, [isMultiWindow, orderedWindows, viewScope]);
+
+  const viewedWindowId: number | null = useMemo(() => {
+    if (currentWindowId === null) return null;
+    if (viewScope === 'current') return currentWindowId;
+    return viewScope;
+  }, [currentWindowId, viewScope]);
+
+  const effectiveActionWindowId: number | undefined = useMemo(() => {
+    if (viewedWindowId !== null) return viewedWindowId;
+    if (currentWindowId !== null) return currentWindowId;
+    return undefined;
+  }, [viewedWindowId, currentWindowId]);
+
   const { tabsByWorkspace, tabCountsByWorkspace, ungroupedTabs } = useMemo(() => {
     const map = new Map<string, TabNode[]>();
     const counts = new Map<string, number>();
@@ -297,6 +422,9 @@ export const App: React.FC<SidePanelAppProps> = ({
       if (ref.kind === 'workspace') {
         const ws = wsById.get(ref.id);
         if (!ws) continue;
+        if (!isSearching && viewedWindowId !== null && ws.windowId !== null && ws.windowId !== viewedWindowId) {
+          continue;
+        }
         const allWsTabs = tabsByWorkspace.get(ws.id) ?? [];
         if (!isSearching) {
           result.push({
@@ -347,31 +475,73 @@ export const App: React.FC<SidePanelAppProps> = ({
         }
       }
     }
+
+    // In search mode, prioritize current window workspaces over other windows
+    if (isSearching && currentWindowId !== null && isMultiWindow) {
+      result.sort((a, b) => {
+        const aRank =
+          a.kind === 'widget' ? 0 : a.ws.windowId === currentWindowId ? 0 : 1;
+        const bRank =
+          b.kind === 'widget' ? 0 : b.ws.windowId === currentWindowId ? 0 : 1;
+        return aRank - bRank;
+      });
+    }
+
     return result;
-  }, [state, tabsByWorkspace, isSearching, normalizedQuery]);
+  }, [state, tabsByWorkspace, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
 
-  const filteredUngroupedTabs = useMemo(() => {
-    if (!isSearching) return ungroupedTabs;
-    return ungroupedTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
-  }, [ungroupedTabs, isSearching, normalizedQuery]);
+  const scopedUngroupedTabs = useMemo(() => {
+    if (isSearching) {
+      const matched = ungroupedTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
+      if (currentWindowId !== null && isMultiWindow) {
+        return [...matched].sort((a, b) => {
+          const aRank = a.windowId === currentWindowId ? 0 : 1;
+          const bRank = b.windowId === currentWindowId ? 0 : 1;
+          return aRank - bRank;
+        });
+      }
+      return matched;
+    }
+    if (viewedWindowId !== null) {
+      return ungroupedTabs.filter((t) => t.windowId === viewedWindowId);
+    }
+    return ungroupedTabs;
+  }, [ungroupedTabs, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
 
-  const ungroupedTree = useMemo(
-    () => buildTabTree(filteredUngroupedTabs),
-    [filteredUngroupedTabs]
-  );
+  const visibleWorkspaces = useMemo(() => {
+    const allWs = state?.workspaces ?? [];
+    if (viewedWindowId === null) return allWs;
+    return allWs.filter((ws) => ws.windowId === null || ws.windowId === viewedWindowId);
+  }, [state?.workspaces, viewedWindowId]);
+
+  const quickDropWorkspaces = useMemo(() => {
+    const allWs = state?.workspaces ?? [];
+    const targetWinId = viewedWindowId ?? currentWindowId;
+    if (targetWinId === null) return allWs;
+    return allWs.filter((ws) => ws.windowId === null || ws.windowId === targetWinId);
+  }, [state?.workspaces, viewedWindowId, currentWindowId]);
+
+  const currentUngroupedKey = viewedWindowId !== null ? String(viewedWindowId) : 'default';
 
   const hasExpandedSections = useMemo(() => {
-    const anyWsExpanded = (state?.workspaces ?? []).some((ws) => !ws.collapsed);
-    const ungroupedExpanded = ungroupedTabs.length > 0 && !ungroupedCollapsed;
+    const anyWsExpanded = visibleWorkspaces.some((ws) => !ws.collapsed);
+    const ungroupedExpanded =
+      scopedUngroupedTabs.length > 0 && !isUngroupedCollapsed(currentUngroupedKey);
     return anyWsExpanded || ungroupedExpanded;
-  }, [state, ungroupedTabs.length, ungroupedCollapsed]);
+  }, [
+    visibleWorkspaces,
+    scopedUngroupedTabs.length,
+    currentUngroupedKey,
+    ungroupedCollapsedByWindow,
+  ]);
 
   const handleToggleCollapseAll = async () => {
     const nextCollapsed = hasExpandedSections;
-    setUngroupedCollapsed(nextCollapsed);
+    setUngroupedCollapsedFor(currentUngroupedKey, nextCollapsed);
     await sendMessage({
       type: 'SET_ALL_WORKSPACES_COLLAPSED',
       collapsed: nextCollapsed,
+      windowId: viewedWindowId ?? undefined,
     });
   };
 
@@ -381,29 +551,77 @@ export const App: React.FC<SidePanelAppProps> = ({
       (item): item is Extract<RenderPanelItem, { kind: 'workspace' }> =>
         item.kind === 'workspace' && item.tabs.length > 0
     );
-    const firstTab = firstWorkspace?.tabs[0] ?? filteredUngroupedTabs[0];
+    const firstTab = firstWorkspace?.tabs[0] ?? scopedUngroupedTabs[0];
     if (firstTab) {
       sendMessage({ type: 'ACTIVATE_TAB', tabId: firstTab.tabId });
     }
   };
 
   const handleLocate = async () => {
+    if (viewScope !== 'current') {
+      setViewScope('current');
+    }
     const res = await sendMessage<{ ok: boolean; tabId?: number; workspaceId?: string | null }>({
       type: 'LOCATE_ACTIVE_TAB',
+      windowId: currentWindowId ?? undefined,
     });
     if (res?.ok && res.tabId !== undefined) {
-      triggerLocateEffect(res.tabId, res.workspaceId ?? null);
+      triggerLocateEffect(res.tabId, res.workspaceId ?? null, undefined, currentWindowId ?? undefined);
     }
   };
 
-  const handleSmartOrganize = async () => {
-    const res = await sendMessage<{ ok: boolean; created?: number }>({
-      type: 'SMART_ORGANIZE_UNGROUPED',
+  const handleSmartOrganize = async (targetWindowId?: number) => {
+    if (smartLock.current) return;
+    smartLock.current = true;
+    setSmartBusy(true);
+    const windowId = targetWindowId ?? effectiveActionWindowId;
+    try {
+      const preview = await sendMessage<{ ok: boolean; plan: SmartOrganizeGroup[] }>({ type: 'PREVIEW_SMART_ORGANIZE', windowId });
+      if (!preview?.ok) throw new Error('plan failed');
+      if (!preview.plan.length) {
+        showToast('未发现可按规则归组的未分组标签');
+        return;
+      }
+      const res = await sendMessage<{ ok: boolean; created?: number; stale?: boolean }>({
+        type: 'SMART_ORGANIZE_UNGROUPED', windowId, plan: preview.plan,
+      });
+      if (res?.stale) {
+        showToast('标签或规则已变化，请再次点击智能整理');
+      } else if (res?.ok) {
+        showToast(`已创建 ${res.created ?? 0} 个工作区并移入标签`);
+      } else {
+        showToast('整理未完成，请检查标签后重试');
+      }
+    } catch {
+      showToast('整理未完成，请检查标签后重试');
+    } finally {
+      smartLock.current = false;
+      setSmartBusy(false);
+    }
+  };
+
+  const handleMoveWorkspaceToCurrentWindow = async (ws: Workspace) => {
+    if (currentWindowId === null) return;
+    const res = await sendMessage<{ ok: boolean }>({
+      type: 'MOVE_WORKSPACE_TO_WINDOW',
+      workspaceId: ws.id,
+      targetWindowId: currentWindowId,
     });
-    if (res?.created && res.created > 0) {
-      showToast(`已智能创建 ${res.created} 个工作区`);
-    } else {
-      showToast('未发现可按规则归组的未分组标签');
+    if (res?.ok) {
+      showToast(`已将「${ws.name}」移至当前窗口`);
+    }
+  };
+
+  const handleDropTabOnWindowPill = async (targetWindowId: number, label: string, tabId: number) => {
+    const res = await sendMessage<{ ok: boolean }>({
+      type: 'MOVE_TAB',
+      tabId,
+      targetWorkspaceId: null,
+      targetParentTabId: null,
+      targetWindowId,
+    });
+    if (res?.ok) {
+      showToast(`已移至「${label}」`);
     }
   };
 
@@ -433,6 +651,7 @@ export const App: React.FC<SidePanelAppProps> = ({
       tabId,
       targetWorkspaceId: null,
       targetParentTabId: null,
+      targetWindowId: effectiveActionWindowId,
     });
     if (res?.ok) {
       showToast('已移出到「未分组」');
@@ -442,6 +661,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   const handleQuickDropToNewWorkspace = async (tabId: number) => {
     const created = await sendMessage<{ ok: boolean; workspace?: Workspace }>({
       type: 'CREATE_WORKSPACE',
+      windowId: effectiveActionWindowId,
     });
     if (!created?.ok || !created.workspace) return;
     const moved = await sendMessage<{ ok: boolean }>({
@@ -475,13 +695,265 @@ export const App: React.FC<SidePanelAppProps> = ({
 
   const handleCreateWorkspace = async () => {
     setAddMenuOpen(false);
-    await sendMessage({ type: 'CREATE_WORKSPACE' });
+    await sendMessage({ type: 'CREATE_WORKSPACE', windowId: effectiveActionWindowId });
   };
 
   const handleCreateWidget = async (widgetType: WidgetType) => {
     setAddMenuOpen(false);
     await sendMessage({ type: 'CREATE_WIDGET', widgetType });
   };
+
+  const renderWidgetItem = (widget: PanelWidget) => {
+    const itemRef: PanelItemRef = { kind: 'widget', id: widget.id };
+    const dropPos =
+      panelDropTarget && isSamePanelItem(panelDropTarget.item, itemRef)
+        ? panelDropTarget.position
+        : null;
+    const commonWidgetProps = {
+      draggedPanelItem,
+      dropPosition: dropPos,
+      canDrag: !isSearching,
+      onDragStartPanelItem: (ref: PanelItemRef) => {
+        setDraggedPanelItem(ref);
+        setPanelDropTarget(null);
+      },
+      onDragEndPanelItem: () => {
+        setDraggedPanelItem(null);
+        setPanelDropTarget(null);
+      },
+      onDragOverPanelItem: (target: PanelItemRef, position: 'before' | 'after') => {
+        setPanelDropTarget((prev) =>
+          prev && isSamePanelItem(prev.item, target) && prev.position === position
+            ? prev
+            : { item: target, position }
+        );
+      },
+      onDragLeavePanelItem: (target: PanelItemRef) => {
+        setPanelDropTarget((prev) =>
+          prev && isSamePanelItem(prev.item, target) ? null : prev
+        );
+      },
+      onDropPanelItem: handleDropPanelItem,
+    };
+
+    if (widget.type === 'quickLinks') {
+      return (
+        <QuickLinksWidget
+          key={`wgt-${widget.id}`}
+          widget={widget}
+          allTabs={state?.tabs ?? {}}
+          draggedTabId={draggedTabId}
+          onDragEndTab={clearTabDrag}
+          onShowToast={showToast}
+          {...commonWidgetProps}
+        />
+      );
+    }
+
+    return (
+      <SedentaryWidget
+        key={`wgt-${widget.id}`}
+        widget={widget}
+        onShowToast={showToast}
+        {...commonWidgetProps}
+      />
+    );
+  };
+
+  const renderWorkspaceItem = (
+    entry: Extract<RenderPanelItem, { kind: 'workspace' }>,
+    showSearchBadge = false
+  ) => {
+    const itemRef: PanelItemRef = { kind: 'workspace', id: entry.ws.id };
+    const dropPos =
+      panelDropTarget && isSamePanelItem(panelDropTarget.item, itemRef)
+        ? panelDropTarget.position
+        : null;
+    const isOtherWindow =
+      currentWindowId !== null &&
+      entry.ws.windowId !== null &&
+      entry.ws.windowId !== currentWindowId;
+    const wsBadge =
+      showSearchBadge && isOtherWindow && entry.ws.windowId !== null
+        ? windowLabelMap.get(entry.ws.windowId)
+        : undefined;
+
+    return (
+      <WorkspaceCard
+        key={`ws-${entry.ws.id}`}
+        workspace={entry.ws}
+        tabs={entry.tabs}
+        totalTabCount={isSearching ? entry.totalCount : undefined}
+        currentWindowId={currentWindowId}
+        windowBadge={wsBadge}
+        windowLabelMap={windowLabelMap}
+        showTabWindowBadges={false}
+        locatedTabId={locatedTabId}
+        locatedWorkspaceId={locatedWorkspaceId}
+        draggedTabId={draggedTabId}
+        draggedDivider={draggedDivider}
+        draggedPanelItem={draggedPanelItem}
+        panelDropPosition={dropPos}
+        canDragWorkspace={!isSearching}
+        forceExpanded={isSearching}
+        hideDividers={isSearching}
+        forceActiveTab={entry.forceActiveTab}
+        forceMenuOpen={forceOpenMenuWorkspaceId === entry.ws.id}
+        onMoveToCurrentWindow={
+          isOtherWindow ? () => handleMoveWorkspaceToCurrentWindow(entry.ws) : undefined
+        }
+        onDragStartTab={startTabDrag}
+        onDragEndTab={clearTabDrag}
+        onDragStartDivider={(workspaceId, dividerId) =>
+          setDraggedDivider({ workspaceId, dividerId })
+        }
+        onDragEndDivider={() => setDraggedDivider(null)}
+        onDragStartPanelItem={(ref) => {
+          setDraggedPanelItem(ref);
+          setPanelDropTarget(null);
+        }}
+        onDragEndPanelItem={() => {
+          setDraggedPanelItem(null);
+          setPanelDropTarget(null);
+        }}
+        onDragOverPanelItem={(target, position) => {
+          setPanelDropTarget((prev) =>
+            prev && isSamePanelItem(prev.item, target) && prev.position === position
+              ? prev
+              : { item: target, position }
+          );
+        }}
+        onDragLeavePanelItem={(target) => {
+          setPanelDropTarget((prev) =>
+            prev && isSamePanelItem(prev.item, target) ? null : prev
+          );
+        }}
+        onDropPanelItem={handleDropPanelItem}
+        onShowToast={showToast}
+      />
+    );
+  };
+
+  const renderUngroupedSection = (
+    tabs: TabNode[],
+    totalUngroupedCount: number,
+    targetWindowId: number | undefined,
+    winKey: string,
+    showTabBadges = false
+  ) => {
+    if (tabs.length === 0) return null;
+    const collapsed = isUngroupedCollapsed(winKey);
+    const tree = buildTabTree(tabs);
+
+    return (
+      <section
+        key={`ungrouped-${winKey}`}
+        id={winKey === currentUngroupedKey ? 'ungrouped-card' : `ungrouped-card-${winKey}`}
+        className="ungrouped-card"
+        data-ws-color="blue"
+        onDragOver={(e) => {
+          if (draggedTabId !== null) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const raw = e.dataTransfer.getData('text/plain');
+          const sourceId = Number(raw) || draggedTabId;
+          if (sourceId) {
+            sendMessage({
+              type: 'MOVE_TAB',
+              tabId: sourceId,
+              targetWorkspaceId: null,
+              targetParentTabId: null,
+              targetWindowId,
+            });
+          }
+          clearTabDrag();
+        }}
+      >
+        <div className="ungrouped-header">
+          <button
+            className="ungrouped-title"
+            onClick={() => toggleUngroupedCollapsedFor(winKey)}
+          >
+            {!isSearching && collapsed ? (
+              <ChevronRight size={14} />
+            ) : (
+              <ChevronDown size={14} />
+            )}
+            <span>
+              未分组 (
+              {isSearching && tabs.length !== totalUngroupedCount
+                ? `${tabs.length}/${totalUngroupedCount}`
+                : tabs.length}
+              )
+            </span>
+          </button>
+          {!isSearching && (
+            <div className="ungrouped-actions">
+              <button
+                className="icon-btn icon-btn-sm"
+                title="在未分组中新建标签页"
+                onClick={() => {
+                  setUngroupedCollapsedFor(winKey, false);
+                  sendMessage({
+                    type: 'CREATE_WORKSPACE_TAB',
+                    workspaceId: null,
+                    windowId: targetWindowId,
+                  });
+                }}
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                className="icon-btn icon-btn-sm"
+                title="智能整理"
+                aria-label="智能整理未分组标签"
+                disabled={smartBusy}
+                onClick={() => handleSmartOrganize(targetWindowId)}
+              >
+                <Sparkles size={14} />
+              </button>
+              <button className="icon-btn icon-btn-sm" title="如何分配工作区" aria-label="如何分配工作区"
+                onClick={() => setSmartHelpOpen(true)}>
+                <CircleHelp size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {(isSearching || !collapsed) && (
+          <div className="ws-body">
+            <TabTree
+              items={tree}
+              workspaceId={null}
+              currentWindowId={currentWindowId}
+              windowLabelMap={windowLabelMap}
+              showWindowBadge={showTabBadges}
+              locatedTabId={locatedTabId}
+              draggedTabId={draggedTabId}
+              forceExpanded={isSearching}
+              onDragStartTab={startTabDrag}
+              onDragEndTab={clearTabDrag}
+            />
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  if (isIncognitoWindow) {
+    return (
+      <div className="sp-shell">
+        <div className="sp-incognito-notice">
+          <ShieldAlert size={28} />
+          <div className="sp-incognito-title">无痕窗口已隔离</div>
+          <div className="sp-incognito-desc">
+            为保护隐私，TabSpace 不会在无痕窗口中展示普通窗口的工作区，也不会将无痕浏览标签写入归档或本地记录。
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`sp-shell ${embedded ? 'is-embedded' : ''}`}>
@@ -538,13 +1010,13 @@ export const App: React.FC<SidePanelAppProps> = ({
             </button>
             <div className="sp-add-wrap" ref={addMenuRef}>
               <button
-                className={`icon-btn ${addMenuOpen ? 'is-active' : ''}`}
+                className={`icon-btn ${showAddMenu ? 'is-active' : ''}`}
                 title="新建工作区或小组件"
                 onClick={() => setAddMenuOpen((v) => !v)}
               >
                 <Plus size={16} />
               </button>
-              {addMenuOpen && (
+              {showAddMenu && (
                 <div className="popover-menu sp-add-menu">
                   <button className="popover-item" onClick={handleCreateWorkspace}>
                     <LayoutGrid size={13} />
@@ -558,7 +1030,7 @@ export const App: React.FC<SidePanelAppProps> = ({
                       className="popover-item"
                       onClick={() => handleCreateWidget(item.type)}
                     >
-                      {item.type === 'quickLinks' ? <Link2 size={13} /> : <Timer size={13} />}
+                      {item.type === 'quickLinks' ? <Link2 size={13} /> : <PersonStanding size={13} />}
                       <span>{item.label}</span>
                     </button>
                   ))}
@@ -581,217 +1053,100 @@ export const App: React.FC<SidePanelAppProps> = ({
             </button>
           </div>
         </div>
+
+        {isMultiWindow && !isSearching && (
+          <div className="sp-window-strip" role="tablist" aria-label="浏览器窗口切换">
+            {orderedWindows.map((win) => {
+              const isSelected =
+                (win.isCurrent && viewScope === 'current') || viewScope === win.windowId;
+              const isDropTarget = dragOverWindowId === win.windowId;
+              return (
+                <button
+                  key={win.windowId}
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={[
+                    'sp-window-pill',
+                    isSelected ? 'is-active' : '',
+                    isDropTarget ? 'is-drop-target' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  title={
+                    win.activeTabTitle
+                      ? `${win.label} · 当前标签：${win.activeTabTitle}`
+                      : win.label
+                  }
+                  onClick={() => setViewScope(win.isCurrent ? 'current' : win.windowId)}
+                  onDragOver={(e) => {
+                    if (draggedTabId === null) return;
+                    e.preventDefault();
+                    if (dragOverWindowId !== win.windowId) {
+                      setDragOverWindowId(win.windowId);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                    if (dragOverWindowId === win.windowId) {
+                      setDragOverWindowId(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const raw = e.dataTransfer.getData('text/plain');
+                    const sourceId = Number(raw) || draggedTabId;
+                    setDragOverWindowId(null);
+                    if (sourceId) {
+                      handleDropTabOnWindowPill(win.windowId, win.label, sourceId);
+                    }
+                    clearTabDrag();
+                  }}
+                >
+                  <span>{win.label}</span>
+                  <span className="sp-window-pill-count">{win.tabCount}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       <div className="sp-body-row">
         <main className="sp-content">
-        {!isSearching && state && panelItems.length === 0 && (
+        {!isSearching && state && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页
           </div>
         )}
 
-        {isSearching && panelItems.length === 0 && filteredUngroupedTabs.length === 0 && (
+        {isSearching && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             未找到与「{searchQuery.trim()}」匹配的标签页、工作区或小组件
           </div>
         )}
 
         {panelItems.map((entry) => {
-          const itemRef: PanelItemRef =
-            entry.kind === 'workspace'
-              ? { kind: 'workspace', id: entry.ws.id }
-              : { kind: 'widget', id: entry.widget.id };
-          const dropPos =
-            panelDropTarget && isSamePanelItem(panelDropTarget.item, itemRef)
-              ? panelDropTarget.position
-              : null;
-
           if (entry.kind === 'widget') {
-            const commonWidgetProps = {
-              draggedPanelItem,
-              dropPosition: dropPos,
-              canDrag: !isSearching,
-              onDragStartPanelItem: (ref: PanelItemRef) => {
-                setDraggedPanelItem(ref);
-                setPanelDropTarget(null);
-              },
-              onDragEndPanelItem: () => {
-                setDraggedPanelItem(null);
-                setPanelDropTarget(null);
-              },
-              onDragOverPanelItem: (target: PanelItemRef, position: 'before' | 'after') => {
-                setPanelDropTarget((prev) =>
-                  prev && isSamePanelItem(prev.item, target) && prev.position === position
-                    ? prev
-                    : { item: target, position }
-                );
-              },
-              onDragLeavePanelItem: (target: PanelItemRef) => {
-                setPanelDropTarget((prev) =>
-                  prev && isSamePanelItem(prev.item, target) ? null : prev
-                );
-              },
-              onDropPanelItem: handleDropPanelItem,
-            };
-
-            if (entry.widget.type === 'quickLinks') {
-              return (
-                <QuickLinksWidget
-                  key={`wgt-${entry.widget.id}`}
-                  widget={entry.widget}
-                  allTabs={state?.tabs ?? {}}
-                  draggedTabId={draggedTabId}
-                  onDragEndTab={clearTabDrag}
-                  onShowToast={showToast}
-                  {...commonWidgetProps}
-                />
-              );
-            }
-
-            return (
-              <PomodoroWidget
-                key={`wgt-${entry.widget.id}`}
-                widget={entry.widget}
-                {...commonWidgetProps}
-              />
-            );
+            return renderWidgetItem(entry.widget);
           }
-
-          return (
-            <WorkspaceCard
-              key={`ws-${entry.ws.id}`}
-              workspace={entry.ws}
-              tabs={entry.tabs}
-              totalTabCount={isSearching ? entry.totalCount : undefined}
-              locatedTabId={locatedTabId}
-              locatedWorkspaceId={locatedWorkspaceId}
-              draggedTabId={draggedTabId}
-              draggedDivider={draggedDivider}
-              draggedPanelItem={draggedPanelItem}
-              panelDropPosition={dropPos}
-              canDragWorkspace={!isSearching}
-              forceExpanded={isSearching}
-              hideDividers={isSearching}
-              forceActiveTab={entry.forceActiveTab}
-              forceMenuOpen={forceOpenMenuWorkspaceId === entry.ws.id}
-              onDragStartTab={startTabDrag}
-              onDragEndTab={clearTabDrag}
-              onDragStartDivider={(workspaceId, dividerId) =>
-                setDraggedDivider({ workspaceId, dividerId })
-              }
-              onDragEndDivider={() => setDraggedDivider(null)}
-              onDragStartPanelItem={(ref) => {
-                setDraggedPanelItem(ref);
-                setPanelDropTarget(null);
-              }}
-              onDragEndPanelItem={() => {
-                setDraggedPanelItem(null);
-                setPanelDropTarget(null);
-              }}
-              onDragOverPanelItem={(target, position) => {
-                setPanelDropTarget((prev) =>
-                  prev && isSamePanelItem(prev.item, target) && prev.position === position
-                    ? prev
-                    : { item: target, position }
-                );
-              }}
-              onDragLeavePanelItem={(target) => {
-                setPanelDropTarget((prev) =>
-                  prev && isSamePanelItem(prev.item, target) ? null : prev
-                );
-              }}
-              onDropPanelItem={handleDropPanelItem}
-              onShowToast={showToast}
-            />
-          );
+          return renderWorkspaceItem(entry, isSearching && isMultiWindow);
         })}
 
-        {filteredUngroupedTabs.length > 0 && (
-          <section
-            id="ungrouped-card"
-            className="ungrouped-card"
-            data-ws-color="blue"
-            onDragOver={(e) => {
-              if (draggedTabId !== null) e.preventDefault();
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const raw = e.dataTransfer.getData('text/plain');
-              const sourceId = Number(raw) || draggedTabId;
-              if (sourceId) {
-                sendMessage({
-                  type: 'MOVE_TAB',
-                  tabId: sourceId,
-                  targetWorkspaceId: null,
-                  targetParentTabId: null,
-                });
-              }
-              clearTabDrag();
-            }}
-          >
-            <div className="ungrouped-header">
-              <button
-                className="ungrouped-title"
-                onClick={() => setUngroupedCollapsed((v) => !v)}
-              >
-                {!isSearching && ungroupedCollapsed ? (
-                  <ChevronRight size={14} />
-                ) : (
-                  <ChevronDown size={14} />
-                )}
-                <span>
-                  未分组 (
-                  {isSearching && filteredUngroupedTabs.length !== ungroupedTabs.length
-                    ? `${filteredUngroupedTabs.length}/${ungroupedTabs.length}`
-                    : filteredUngroupedTabs.length}
-                  )
-                </span>
-              </button>
-              {!isSearching && (
-                <div className="ungrouped-actions">
-                  <button
-                    className="icon-btn icon-btn-sm"
-                    title="在未分组中新建标签页"
-                    onClick={() => {
-                      setUngroupedCollapsed(false);
-                      sendMessage({ type: 'CREATE_WORKSPACE_TAB', workspaceId: null });
-                    }}
-                  >
-                    <Plus size={14} />
-                  </button>
-                  <button
-                    className="smart-btn"
-                    title="按标签规则将未分组标签归入新工作区"
-                    onClick={handleSmartOrganize}
-                  >
-                    <Sparkles size={12} />
-                    <span>智能整理</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {(isSearching || !ungroupedCollapsed) && (
-              <div className="ws-body">
-                <TabTree
-                  items={ungroupedTree}
-                  workspaceId={null}
-                  locatedTabId={locatedTabId}
-                  draggedTabId={draggedTabId}
-                  forceExpanded={isSearching}
-                  onDragStartTab={startTabDrag}
-                  onDragEndTab={clearTabDrag}
-                />
-              </div>
-            )}
-          </section>
+        {renderUngroupedSection(
+          scopedUngroupedTabs,
+          isSearching ? ungroupedTabs.length : scopedUngroupedTabs.length,
+          effectiveActionWindowId,
+          currentUngroupedKey,
+          isSearching && isMultiWindow
         )}
         </main>
 
         <QuickDropDock
-          draggedTab={quickDropVisible ? draggedTab : null}
-          workspaces={state?.workspaces ?? []}
+          draggedTab={
+            quickDropVisible ? draggedTab :
+              demoMode && demoQuickDropTabId ? state?.tabs[demoQuickDropTabId] ?? null : null
+          }
+          workspaces={quickDropWorkspaces}
           tabCountsByWorkspace={tabCountsByWorkspace}
           onDropToWorkspace={handleQuickDropToWorkspace}
           onDropToUngrouped={handleQuickDropToUngrouped}
@@ -800,6 +1155,7 @@ export const App: React.FC<SidePanelAppProps> = ({
         />
       </div>
 
+      {smartHelpOpen && <SmartOrganizeDialog onClose={() => setSmartHelpOpen(false)} />}
       {toast && <div className="sp-toast">{toast}</div>}
     </div>
   );

@@ -37,36 +37,38 @@ export type WorkspaceRootEntry =
   | { kind: 'tab'; tabId: number }
   | { kind: 'divider'; id: string };
 
-export type WidgetType = 'pomodoro' | 'quickLinks';
+export type WidgetType = 'sedentary' | 'quickLinks';
 
-export type PomodoroPhase = 'focus' | 'shortBreak' | 'longBreak';
-
-export interface PomodoroConfig {
-  focusMinutes: number;
-  shortBreakMinutes: number;
-  longBreakMinutes: number;
-  longBreakInterval: number;
-  soundEnabled: boolean;
-  autoStartNext: boolean;
+export interface SedentaryConfig {
+  intervalMinutes: number; // default 45, 1..180
+  soundEnabled: boolean; // default false
 }
 
-export interface PomodoroRuntime {
-  phase: PomodoroPhase;
-  status: 'idle' | 'running' | 'paused';
-  remainingMs: number;
-  endAt: number | null;
-  completedToday: number;
-  completedDate: string; // local YYYY-MM-DD
-  cycleCount: number;
+export interface SedentaryDailyStat {
+  date: string; // local YYYY-MM-DD
+  standUps: number;
+  longestSitMs: number;
 }
 
-export interface PomodoroWidget {
+export type SedentaryStatus = 'idle' | 'running' | 'overdue';
+
+export interface SedentaryRuntime {
+  status: SedentaryStatus;
+  startedAt: number | null;
+  dueAt: number | null;
+  startedDate: string | null; // local YYYY-MM-DD
+  overdueAlertCount: number; // 0..3
+  nextReminderAt: number | null;
+  dailyStats: SedentaryDailyStat[];
+}
+
+export interface SedentaryWidget {
   id: string;
-  type: 'pomodoro';
+  type: 'sedentary';
   name: string;
   color: WorkspaceColorId;
-  config: PomodoroConfig;
-  runtime: PomodoroRuntime;
+  config: SedentaryConfig;
+  runtime: SedentaryRuntime;
   createdAt: number;
   updatedAt: number;
 }
@@ -96,16 +98,25 @@ export interface QuickLinksWidget {
   updatedAt: number;
 }
 
-export type PanelWidget = PomodoroWidget | QuickLinksWidget;
+export type PanelWidget = SedentaryWidget | QuickLinksWidget;
 
 export type PanelItemRef =
   | { kind: 'workspace'; id: string }
   | { kind: 'widget'; id: string };
 
+export interface WindowInfo {
+  windowId: number;
+  focused: boolean;
+  order: number;
+  activeTabTitle?: string;
+  tabCount: number;
+}
+
 export interface Workspace {
   id: string;
   name: string;
   color: WorkspaceColorId;
+  windowId: number | null;
   chromeGroupId: number | null;
   collapsed: boolean;
   activeTab: 'tree' | 'todos';
@@ -205,6 +216,7 @@ export interface AppState {
   widgets: PanelWidget[];
   panelOrder: PanelItemRef[];
   tabs: Record<number, TabNode>;
+  windows?: WindowInfo[];
   archives: ArchivedWorkspace[];
   settings: Settings;
 }
@@ -216,8 +228,9 @@ export interface ToastMessage {
 
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
-  | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId }
+  | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId; windowId?: number }
   | { type: 'UPDATE_WORKSPACE'; workspaceId: string; patch: Partial<Pick<Workspace, 'name' | 'color' | 'collapsed' | 'activeTab'>> }
+  | { type: 'MOVE_WORKSPACE_TO_WINDOW'; workspaceId: string; targetWindowId: number }
   | {
       type: 'REORDER_WORKSPACE';
       workspaceId: string;
@@ -242,15 +255,14 @@ export type RuntimeMessage =
       patch: {
         name?: string;
         color?: WorkspaceColorId;
-        config?: Partial<PomodoroConfig> | Partial<QuickLinksConfig>;
+        config?: Partial<SedentaryConfig> | Partial<QuickLinksConfig>;
       };
     }
   | { type: 'DELETE_WIDGET'; widgetId: string }
   | {
-      type: 'POMODORO_ACTION';
+      type: 'SEDENTARY_ACTION';
       widgetId: string;
-      action: 'start' | 'pause' | 'reset' | 'switchPhase';
-      phase?: PomodoroPhase;
+      action: 'start' | 'standUp' | 'stop';
     }
   | {
       type: 'QUICK_LINK_ADD';
@@ -292,16 +304,16 @@ export type RuntimeMessage =
       }>;
     }
   | { type: 'OPEN_QUICK_LINK'; url: string; active?: boolean }
-  | { type: 'SET_ALL_WORKSPACES_COLLAPSED'; collapsed: boolean }
+  | { type: 'SET_ALL_WORKSPACES_COLLAPSED'; collapsed: boolean; windowId?: number }
   | { type: 'DELETE_WORKSPACE'; workspaceId: string; closeTabs?: boolean }
   | { type: 'ARCHIVE_WORKSPACE'; workspaceId: string }
-  | { type: 'RESTORE_ARCHIVE'; archiveId: string; tabIds?: string[]; deleteAfter?: boolean }
+  | { type: 'RESTORE_ARCHIVE'; archiveId: string; tabIds?: string[]; deleteAfter?: boolean; windowId?: number }
   | { type: 'DELETE_ARCHIVE'; archiveId: string }
   | { type: 'ADD_TODO'; workspaceId: string; title: string; dueAt?: number; isCountdown?: boolean }
   | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
-  | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null }
+  | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null; windowId?: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }
   | { type: 'DUPLICATE_TAB'; tabId: number }
   | { type: 'CLOSE_TAB'; tabId: number; includeSubtree?: boolean }
@@ -312,6 +324,7 @@ export type RuntimeMessage =
       tabId: number;
       targetWorkspaceId: string | null;
       targetParentTabId: number | null;
+      targetWindowId?: number;
       referenceTabId?: number;
       position?: 'before' | 'after';
     }
@@ -326,21 +339,22 @@ export type RuntimeMessage =
       position: 'before' | 'after';
     }
   | { type: 'QUICK_ORGANIZE_WORKSPACE'; workspaceId: string }
-  | { type: 'SMART_ORGANIZE_UNGROUPED' }
-  | { type: 'LOCATE_ACTIVE_TAB' }
+  | { type: 'PREVIEW_SMART_ORGANIZE'; windowId?: number }
+  | { type: 'SMART_ORGANIZE_UNGROUPED'; windowId?: number; plan?: import('./smartOrganize').SmartOrganizeGroup[] }
+  | { type: 'LOCATE_ACTIVE_TAB'; windowId?: number }
   | { type: 'UPDATE_SETTINGS'; settings: Settings }
   | { type: 'IMPORT_STATE'; payload: unknown }
   | { type: 'EXPORT_STATE' };
 
 export type BroadcastEvent =
   | { type: 'STATE_UPDATED'; state: AppState }
-  | { type: 'LOCATE_TAB_EFFECT'; tabId: number; workspaceId: string | null; toast?: string }
+  | { type: 'LOCATE_TAB_EFFECT'; tabId: number; workspaceId: string | null; windowId?: number; toast?: string }
   | { type: 'CLOSE_SIDE_PANEL'; windowId?: number }
   | {
-      type: 'POMODORO_FINISHED';
+      type: 'SEDENTARY_REMINDER';
       widgetId: string;
       widgetName: string;
-      finishedPhase: PomodoroPhase;
-      nextPhase: PomodoroPhase;
+      overdueMinutes: number;
+      alertCount: number;
       soundEnabled: boolean;
     };
