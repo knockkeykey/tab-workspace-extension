@@ -26,7 +26,7 @@ for (const size of ['1280×800', '1400×560']) {
           const r = note.getBoundingClientRect();
           if (r.left < subjectRect.right && r.right > subjectRect.left && r.top < subjectRect.bottom && r.bottom > subjectRect.top) errors.push(`Title overlaps subject: ${note.textContent}`);
         }
-        const expectedWidth = canvas.classList.contains('scene-todos-themes') ? 712
+        const expectedWidth = canvas.classList.contains('scene-todos-themes') ? 783.2
           : canvas.classList.contains('scene-browser-groups') ? 825.6
           : canvas.classList.contains('scene-quick-drop') ? 655.2 : 491.52;
         if (Math.abs(width - expectedWidth) > 2) errors.push(`Unexpected subject width: ${width.toFixed(1)}`);

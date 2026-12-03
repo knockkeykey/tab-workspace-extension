@@ -463,9 +463,12 @@
 }
 
 .size-1280x800 .center-dual-todos {
-  left: 288px;
-  top: 136px;
-  bottom: 136px;
+  left: 248px;
+  top: 110px;
+  bottom: auto;
+  height: 528px;
+  transform: scale(1.1);
+  transform-origin: top left;
 }
 
 /* Scene 3: Force reveal hover actions on active row */

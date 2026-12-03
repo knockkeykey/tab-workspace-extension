@@ -499,7 +499,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
       ...selected,
       notes: selected.notes.map((note, index) => {
         if (sceneId === 'todos-themes') {
-          return { ...note, x: note.align === 'right' ? 24 : 1026, y: note.y + 120, width: 230 };
+          return { ...note, x: note.align === 'right' ? 24 : 1046, y: note.y + 120, width: note.align === 'right' ? 200 : 210 };
         }
         if (sceneId === 'browser-groups') {
           return { ...note, x: note.align === 'right' ? 24 : 1070, y: index === 0 ? 190 : 510, width: 186 };
