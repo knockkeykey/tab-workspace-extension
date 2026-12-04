@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 树形侧栏回归场景（模拟数据）</title>
+    <style>
+      body { margin: 0; padding: 8px; background: var(--bg-canvas); }
+      #review { width: 304px; --ws-accent: #ff3b30; --ws-rgb: 255, 59, 48; --ws-active-bg: #fff0ef; --ws-tree-line: #ffc4c0; }
+    </style>
+  </head>
+  <body>
+    <div id="review" data-ws-color="red"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import '/src/sidepanel/sidepanel.css';
+      import { TabTree } from '/src/sidepanel/components/TabTree';
+      import { buildTabTree } from '/src/shared/tree';
+      import { setMockRuntime } from '/src/shared/runtime';
+
+      let nodes = [];
+      let redraw;
+      const messages = [];
+      function reset(depth = 8) {
+        nodes = Array.from({ length: depth + 1 }, (_, index) => ({
+          tabId: 100 + index, parentTabId: index ? 99 + index : null,
+          windowId: 2, workspaceId: 'review', order: index,
+          title: ['CanFlyhang/Desktop-Project', 'guscatlano/Pixel-Workspace', 'JOhnsonKC2026/GitHub-Repository'][index % 3],
+          url: `https://github.com/review/project-${index}`, status: 'complete',
+          collapsed: false, active: index === depth, discarded: false,
+          audible: index === depth, muted: false,
+          autoTag: { label: '代码', tone: 'soft', ruleId: 'github' }, manualTag: null,
+        }));
+        nodes.push({ ...nodes[0], tabId: 200, order: 100, title: '项目管理 · ONES', active: false });
+        messages.length = 0;
+        redraw?.();
+      }
+      setMockRuntime({
+        subscribeEvents: () => () => {},
+        sendMessage: async (message) => {
+          messages.push(message);
+          if (message.type === 'SET_TAB_TAG') {
+            nodes.find(node => node.tabId === message.tabId).manualTag = message.tag;
+            redraw();
+          }
+          return { ok: true };
+        },
+      });
+      reset();
+      function Review() {
+        const [, update] = React.useState(0);
+        const [draggedTabId, setDraggedTabId] = React.useState(null);
+        redraw = () => update(value => value + 1);
+        return React.createElement(TabTree, {
+          items: buildTabTree(nodes), workspaceId: 'review', currentWindowId: 1,
+          showWindowBadge: true, windowLabelMap: new Map([[2, '窗口 2']]),
+          locatedTabId: null, draggedTabId,
+          onDragStartTab: setDraggedTabId, onDragEndTab: () => setDraggedTabId(null),
+        });
+      }
+      createRoot(document.getElementById('review')).render(React.createElement(Review));
+      window.treeReview = { messages, reset, getNodes: () => nodes, setWidth: width => {
+        document.getElementById('review').style.width = `${width}px`;
+      } };
+    </script>
+  </body>
+</html>

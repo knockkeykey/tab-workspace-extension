@@ -352,6 +352,9 @@
 
 /* Tree Structure */
 .tree-list {
+  --tree-row-padding: 6px;
+  --tree-chevron-size: 15px;
+  --tree-toggle-center: calc(var(--tree-row-padding) + var(--tree-chevron-size) / 2);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -359,13 +362,24 @@
 
 .tree-branch {
   position: relative;
+  container: tab-branch / inline-size;
 }
 
 .tree-children {
   position: relative;
-  margin-left: 14px;
-  padding-left: 10px;
-  border-left: 1.5px solid var(--ws-tree-line);
+  margin-left: var(--tree-indent, 16px);
+}
+
+.tree-children::before {
+  content: "";
+  position: absolute;
+  /* The guide belongs to the parent's toggle, including its row padding. */
+  left: calc(var(--tree-toggle-center) - var(--tree-indent, 16px) - 0.5px);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ws-tree-line);
+  pointer-events: none;
 }
 
 .tab-row {
@@ -374,7 +388,7 @@
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 6px;
+  padding: 0 var(--tree-row-padding);
   border-radius: var(--radius-row);
   cursor: pointer;
   user-select: none;
@@ -384,10 +398,11 @@
 .tree-children > .tree-branch > .tab-row::before {
   content: "";
   position: absolute;
-  left: -11px;
-  top: 50%;
-  width: 9px;
-  height: 1.5px;
+  left: calc(var(--tree-toggle-center) - var(--tree-indent, 16px));
+  top: calc(50% - 0.5px);
+  /* Stop at the child's toggle edge; compressed levels must not cross the icon. */
+  width: max(0px, calc(var(--tree-indent, 16px) - var(--tree-chevron-size) / 2));
+  height: 1px;
   background: var(--ws-tree-line);
 }
 
@@ -601,7 +616,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
+  width: var(--tree-chevron-size);
   height: 15px;
   border-radius: 4px;
   color: var(--ws-accent);
@@ -613,8 +628,16 @@
 }
 
 .tab-chevron-spacer {
-  width: 15px;
+  width: var(--tree-chevron-size);
   flex-shrink: 0;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.tab-depth-label {
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
 }
 
 .tab-favicon {
@@ -655,7 +678,8 @@
 }
 
 .tab-hover-actions {
-  display: none;
+  display: flex;
+  visibility: hidden;
   align-items: center;
   gap: 1px;
   flex-shrink: 0;
@@ -664,7 +688,14 @@
 .tab-row:hover .tab-hover-actions,
 .tab-row:focus-within .tab-hover-actions,
 .tab-row.has-popover .tab-hover-actions {
-  display: flex;
+  visibility: visible;
+}
+
+.tab-row:focus-visible,
+.tab-hover-actions button:focus-visible,
+.tab-popover button:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 1px;
 }
 
 .tab-tag-wrap {
@@ -677,6 +708,21 @@
 .tab-tag-wrap > .tag-pill {
   display: block;
   max-width: 100%;
+}
+
+/* Respond to the row's remaining width, including its actual tree indentation. */
+@container tab-branch (max-width: 260px) {
+  .tab-tag-wrap { display: none; }
+  .tab-row .tab-window-badge { max-width: 38px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@container tab-branch (max-width: 220px) {
+  .tab-row .tab-window-badge { display: none; }
+}
+
+@container tab-branch (max-width: 190px) {
+  .tab-quick-close { display: none; }
+  .tab-row { gap: 4px; }
 }
 
 /* Popover menus */
@@ -715,6 +761,16 @@
 
 .popover-item.danger {
   color: var(--danger-system);
+}
+
+.tab-popover {
+  position: fixed;
+  z-index: 1000;
+  min-width: min(192px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  right: auto;
 }
 
 .popover-divider {

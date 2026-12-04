@@ -5,6 +5,7 @@ import {
   Copy,
   Globe,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
   Tag,
@@ -16,9 +17,11 @@ import { sendMessage } from '../../shared/runtime';
 import { getEffectiveTag } from '../../shared/tagEngine';
 import type { TreeTabItem, WorkspaceTreeRow } from '../../shared/tree';
 import type { TabNode, TagTone, WorkspaceDivider, WorkspaceRootEntry } from '../../shared/types';
+import { TabPopover } from './TabPopover';
 
-// Matches .tree-children: margin-left(14) + border-left(1.5) + padding-left(10)
-const INDENT_STEP = 25.5;
+// Share the rendered geometry with all drag hit areas and insertion indicators.
+const DEFAULT_INDENT_STEP = 16;
+const MAX_TREE_INDENT = 48;
 
 interface TabTreeProps {
   items?: TreeTabItem[];
@@ -80,9 +83,15 @@ export const TabTree: React.FC<TabTreeProps> = ({
   const [dropTarget, setDropTarget] = useState<DropTargetState>(null);
   const [editingDividerId, setEditingDividerId] = useState<string | null>(null);
   const [dividerDraft, setDividerDraft] = useState('');
+  const [menuTabId, setMenuTabId] = useState<number | null>(null);
+  const [popoverAnchor, setPopoverAnchor] = useState<HTMLButtonElement | null>(null);
 
   const effectiveRows: WorkspaceTreeRow[] =
     rows ?? (items ?? []).map((item) => ({ kind: 'tab', item }));
+  const maxDepthOf = (item: TreeTabItem): number =>
+    Math.max(item.depth, ...item.children.map(maxDepthOf));
+  const maxDepth = Math.max(1, ...effectiveRows.map((row) => row.kind === 'tab' ? maxDepthOf(row.item) : 0));
+  const indentStep = Math.min(DEFAULT_INDENT_STEP, MAX_TREE_INDENT / maxDepth);
 
   const isSameWorkspaceDividerDrag =
     workspaceId !== null &&
@@ -90,6 +99,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     draggedDivider.workspaceId === workspaceId;
 
   const openTagEditor = (tabId: number, currentLabel: string, currentTone: TagTone) => {
+    setMenuTabId(null);
     setEditingTagTabId(tabId);
     setTagInput(currentLabel);
     setTagTone(currentTone);
@@ -293,7 +303,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const { node, depth } = item;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = (e.clientY - rect.top) / rect.height;
-    const treeLeft = rect.left - depth * INDENT_STEP;
+    const treeLeft = rect.left - depth * indentStep;
 
     // Dragging a child tab leftwards on its own row => outdent to a shallower sibling level
     if (sourceTabId === node.tabId) {
@@ -301,7 +311,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
       if (e.clientX >= rect.left + 4) return null;
       const targetDepth = Math.max(
         0,
-        Math.min(depth - 1, Math.floor((e.clientX - treeLeft) / INDENT_STEP))
+        Math.min(depth - 1, Math.floor((e.clientX - treeLeft) / indentStep))
       );
       const refNode = ancestors[targetDepth];
       if (!refNode) return null;
@@ -336,7 +346,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
       if (depth > 0 && e.clientX < rect.left + 4) {
         targetDepth = Math.max(
           0,
-          Math.min(depth, Math.floor((e.clientX - treeLeft) / INDENT_STEP))
+          Math.min(depth, Math.floor((e.clientX - treeLeft) / indentStep))
         );
       }
       // Prevent placing a node inside or relative to its own subtree
@@ -374,17 +384,24 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const tag = getEffectiveTag(node);
     const isLocated = locatedTabId === node.tabId;
     const isEditingTag = editingTagTabId === node.tabId;
+    const isMenuOpen = menuTabId === node.tabId;
     const previewLabel = tagInput.trim();
     const displayedTag = isEditingTag
       ? (previewLabel ? { label: previewLabel, tone: tagTone } : node.autoTag)
       : tag;
+    const details = [
+      node.title || node.url || '新标签页',
+      node.url,
+      displayedTag ? `标签：${displayedTag.label}` : '',
+      depth > 0 ? `第 ${depth + 1} 层 · ${ancestors.map((ancestor) => ancestor.title || ancestor.url || '新标签页').join(' › ')}` : '',
+    ].filter(Boolean).join('\n');
 
     const activeTabDrop =
       dropTarget?.kind === 'tab' && dropTarget.tabId === node.tabId ? dropTarget : null;
     const isNestOver = activeTabDrop?.mode === 'nest';
     const isDropLine =
       activeTabDrop !== null && (activeTabDrop.mode === 'before' || activeTabDrop.mode === 'after');
-    const indicatorLeft = isDropLine ? (activeTabDrop.targetDepth - depth) * INDENT_STEP : 0;
+    const indicatorLeft = isDropLine ? (activeTabDrop.targetDepth - depth) * indentStep : 0;
 
     const isPrimaryActive =
       node.active && (currentWindowId === null || node.windowId === currentWindowId);
@@ -406,11 +423,19 @@ export const TabTree: React.FC<TabTreeProps> = ({
             node.discarded ? 'is-discarded' : '',
             isLocated ? 'locate-pulse' : '',
             isNestOver ? 'drag-over-tab' : '',
-            isEditingTag ? 'has-popover' : '',
+            isEditingTag || isMenuOpen ? 'has-popover' : '',
           ]
             .filter(Boolean)
             .join(' ')}
-          draggable
+          draggable={!isEditingTag && !isMenuOpen}
+          tabIndex={0}
+          aria-label={node.title || node.url || '新标签页'}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              sendMessage({ type: 'ACTIVATE_TAB', tabId: node.tabId });
+            }
+          }}
           onDragStart={(e) => {
             e.stopPropagation();
             e.dataTransfer.setData('text/plain', String(node.tabId));
@@ -525,7 +550,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           {draggedTabId !== null && depth > 0 && (
             <div
               className="tab-row-drag-gutter"
-              style={{ left: -depth * INDENT_STEP, width: depth * INDENT_STEP }}
+              style={{ left: -depth * indentStep, width: depth * indentStep }}
             />
           )}
 
@@ -539,7 +564,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
           {hasChildren ? (
             <button
               className="tab-chevron"
-              title={node.collapsed ? '展开子标签' : '折叠子标签'}
+              title={`${node.collapsed ? '展开子标签' : '折叠子标签'} · 第 ${depth + 1} 层`}
+              aria-label={node.collapsed ? '展开子标签' : '折叠子标签'}
+              aria-expanded={forceExpanded || !node.collapsed}
               onClick={(e) => {
                 e.stopPropagation();
                 sendMessage({ type: 'TOGGLE_TAB_COLLAPSE', tabId: node.tabId });
@@ -548,7 +575,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
               {node.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             </button>
           ) : (
-            <span className="tab-chevron-spacer" />
+            <span className="tab-chevron-spacer" title={details}>
+              {depth > 3 ? <span className="tab-depth-label">{depth + 1}</span> : null}
+            </span>
           )}
 
           {node.status === 'loading' ? (
@@ -563,7 +592,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </span>
           )}
 
-          <span className="tab-title" title={`${node.title}\n${node.url}`}>
+          <span className="tab-title" title={details}>
             {node.title || node.url || '新标签页'}
           </span>
 
@@ -587,33 +616,25 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </span>
           )}
 
-          <div className="tab-hover-actions" onClick={(e) => e.stopPropagation()}>
+          <div className="tab-hover-actions" onClick={(e) => e.stopPropagation()} onDragStart={(e) => e.preventDefault()}>
             <button
               className="icon-btn icon-btn-sm"
-              title="在当前节点下新建子标签"
-              onClick={() => sendMessage({ type: 'CREATE_CHILD_TAB', parentTabId: node.tabId })}
+              title="更多操作"
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              onClick={(e) => {
+                setPopoverAnchor(e.currentTarget);
+                setEditingTagTabId(null);
+                setMenuTabId(isMenuOpen ? null : node.tabId);
+              }}
             >
-              <Plus size={13} />
+              <MoreHorizontal size={14} />
             </button>
             <button
-              className="icon-btn icon-btn-sm"
-              title="复制副本"
-              onClick={() => sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId })}
-            >
-              <Copy size={12} />
-            </button>
-            <button
-              className="icon-btn icon-btn-sm"
-              title="手动设置标签"
-              onClick={() =>
-                openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium')
-              }
-            >
-              <Tag size={12} />
-            </button>
-            <button
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm tab-quick-close"
               title="关闭标签（按住 Shift / Alt 点击关闭整棵子树）"
+              aria-label="关闭标签"
               onClick={(e) =>
                 sendMessage({
                   type: 'CLOSE_TAB',
@@ -626,10 +647,40 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </button>
           </div>
 
-          {isEditingTag && (
-            <div
-              className="popover-menu tag-editor"
-              onClick={(e) => e.stopPropagation()}
+          {isMenuOpen && popoverAnchor && (
+            <TabPopover anchor={popoverAnchor} role="menu" label="标签页操作" onClose={() => setMenuTabId(null)}>
+              <button className="popover-item" role="menuitem" onClick={() => {
+                setMenuTabId(null);
+                popoverAnchor.focus();
+                sendMessage({ type: 'CREATE_CHILD_TAB', parentTabId: node.tabId });
+              }}><Plus size={13} />新建子标签</button>
+              <button className="popover-item" role="menuitem" onClick={() => {
+                setMenuTabId(null);
+                popoverAnchor.focus();
+                sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId });
+              }}><Copy size={12} />复制副本</button>
+              <button className="popover-item" role="menuitem" onClick={() =>
+                openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium')
+              }><Tag size={12} />手动设置标签</button>
+              <div className="popover-divider" role="separator" />
+              <button className="popover-item danger" role="menuitem" onClick={(e) => {
+                setMenuTabId(null);
+                sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: e.altKey || e.shiftKey });
+              }}><X size={13} />关闭标签</button>
+              {hasChildren && <button className="popover-item danger" role="menuitem" onClick={() => {
+                setMenuTabId(null);
+                sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: true });
+              }}><X size={13} />关闭整棵子树</button>}
+            </TabPopover>
+          )}
+
+          {isEditingTag && popoverAnchor && (
+            <TabPopover
+              anchor={popoverAnchor}
+              className="tag-editor"
+              role="dialog"
+              label="设置标签"
+              onClose={() => setEditingTagTabId(null)}
             >
               <input
                 className="tag-input"
@@ -681,7 +732,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
+            </TabPopover>
           )}
         </div>
 
@@ -695,7 +746,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
   };
 
   return (
-    <div className="tree-list">
+    <div className="tree-list" style={{ '--tree-indent': `${indentStep}px` } as React.CSSProperties}>
       {effectiveRows.map((row) =>
         row.kind === 'divider' ? renderDivider(row.divider) : renderBranch(row.item, [])
       )}
