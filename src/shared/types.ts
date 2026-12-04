@@ -132,6 +132,7 @@ export interface TabNode {
   windowId: number;
   workspaceId: string | null; // null => ungrouped
   parentTabId: number | null;
+  createdFrom?: { tabId: number; title: string }; // creation source, independent of tree hierarchy
   order: number;
   url: string;
   title: string;
@@ -314,6 +315,7 @@ export type RuntimeMessage =
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
   | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null; windowId?: number }
+  | { type: 'CREATE_SIBLING_TAB'; sourceTabId: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }
   | { type: 'DUPLICATE_TAB'; tabId: number }
   | { type: 'CLOSE_TAB'; tabId: number; includeSubtree?: boolean }

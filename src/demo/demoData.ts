@@ -33,9 +33,11 @@ export function createDemoState(
 
   // ==================== Scene 4: Widgets Showcase ====================
   if (preset === 'widgets') {
+    const workspaceDemo = createDemoState('browser-groups', theme);
+    const workspace = workspaceDemo.workspaces[0];
     return {
       version: 1,
-      workspaces: [],
+      workspaces: [workspace],
       widgets: [
         {
           id: 'wgt_quicklinks',
@@ -81,8 +83,11 @@ export function createDemoState(
       panelOrder: [
         { kind: 'widget', id: 'wgt_quicklinks' },
         { kind: 'widget', id: 'wgt_sedentary' },
+        { kind: 'workspace', id: workspace.id },
       ],
-      tabs: {},
+      tabs: Object.fromEntries(
+        Object.entries(workspaceDemo.tabs).filter(([, tab]) => tab.workspaceId === workspace.id)
+      ),
       archives: [],
       settings: {
         theme,

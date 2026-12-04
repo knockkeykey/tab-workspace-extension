@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Download,
+  ExternalLink,
   GripVertical,
   HelpCircle,
   Monitor,
@@ -47,6 +48,7 @@ const HelpTip: React.FC<HelpTipProps> = ({ text, example }) => (
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState('');
+  const [sidePanelSettingsError, setSidePanelSettingsError] = useState(false);
   const [expandedRuleIds, setExpandedRuleIds] = useState<Set<string>>(new Set());
   const [tonePickerRuleId, setTonePickerRuleId] = useState<string | null>(null);
   const [draggedRuleId, setDraggedRuleId] = useState<string | null>(null);
@@ -243,6 +245,15 @@ export const App: React.FC = () => {
     }
   };
 
+  const openSidePanelSettings = async () => {
+    setSidePanelSettingsError(false);
+    try {
+      await chrome.tabs.create({ url: 'chrome://settings/appearance' });
+    } catch {
+      setSidePanelSettingsError(true);
+    }
+  };
+
   if (!settings) return null;
 
   return (
@@ -289,6 +300,30 @@ export const App: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="opt-row opt-side-panel-position">
+              <div className="opt-side-panel-help">
+                <div className="opt-row-title">侧边栏位置</div>
+                <p className="opt-row-desc">
+                  想在左侧显示？前往 Chrome「设置 → 外观 → 侧边栏」，选择左侧或右侧。
+                  此设置由 Chrome 统一管理，也会影响其他侧边栏。
+                </p>
+                <code className="opt-settings-address">chrome://settings/appearance</code>
+                {sidePanelSettingsError && (
+                  <p className="opt-row-desc" role="alert">
+                    未能打开设置，请复制上方地址到 Chrome 地址栏后按回车。
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn-secondary opt-open-browser-settings"
+                onClick={openSidePanelSettings}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                打开 Chrome 外观设置
+              </button>
             </div>
 
             <div className="opt-row">

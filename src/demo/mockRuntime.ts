@@ -230,19 +230,22 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
+      case 'CREATE_SIBLING_TAB':
       case 'CREATE_CHILD_TAB': {
-        const parent = state.tabs[msg.parentTabId];
+        const sibling = msg.type === 'CREATE_SIBLING_TAB';
+        const parent = state.tabs[sibling ? msg.sourceTabId : msg.parentTabId];
         if (!parent) return { ok: false } as T;
         const id = nextTabId++;
-        parent.collapsed = false;
+        if (!sibling) parent.collapsed = false;
         state.tabs[id] = {
           tabId: id,
-          windowId: 1,
+          windowId: parent.windowId,
           workspaceId: parent.workspaceId,
-          parentTabId: parent.tabId,
-          order: Object.keys(state.tabs).length,
+          parentTabId: sibling ? parent.parentTabId : parent.tabId,
+          createdFrom: sibling ? { tabId: parent.tabId, title: parent.title } : undefined,
+          order: parent.order + 0.001,
           url: 'https://developer.mozilla.org',
-          title: `子页面 · 来自 ${parent.title.slice(0, 14)}`,
+          title: sibling ? '新标签页' : `子页面 · 来自 ${parent.title.slice(0, 14)}`,
           favIconUrl: parent.favIconUrl ?? DEMO_ICONS.mdn,
           discarded: false,
           active: true,
@@ -254,6 +257,13 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
           manualTag: null,
           openedExternally: false,
         };
+        if (sibling && parent.parentTabId === null) {
+          const ws = state.workspaces.find(w => w.id === parent.workspaceId);
+          if (ws) {
+            const index = ws.rootOrder.findIndex(e => e.kind === 'tab' && e.tabId === parent.tabId);
+            ws.rootOrder.splice(index < 0 ? ws.rootOrder.length : index + 1, 0, { kind: 'tab', tabId: id });
+          }
+        }
         for (const t of Object.values(state.tabs)) {
           if (t.tabId !== id) t.active = false;
         }

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CornerDownRight,
   Globe,
   Loader2,
   MoreHorizontal,
@@ -23,6 +24,18 @@ import { TabPopover } from './TabPopover';
 const DEFAULT_INDENT_STEP = 16;
 const MAX_TREE_INDENT = 48;
 
+type OriginGroup = {
+  sourceId: number;
+  targetIds: number[];
+  x: number;
+  tipX: number;
+  sourceY: number;
+  targetYs: number[];
+  minY: number;
+  maxY: number;
+};
+
+
 interface TabTreeProps {
   items?: TreeTabItem[];
   rows?: WorkspaceTreeRow[];
@@ -34,6 +47,7 @@ interface TabTreeProps {
   draggedTabId: number | null;
   draggedDivider?: { workspaceId: string; dividerId: string } | null;
   forceExpanded?: boolean;
+  inlineActionsTabId?: number;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
   onDragStartDivider?: (workspaceId: string, dividerId: string) => void;
@@ -72,11 +86,15 @@ export const TabTree: React.FC<TabTreeProps> = ({
   draggedTabId,
   draggedDivider = null,
   forceExpanded = false,
+  inlineActionsTabId,
   onDragStartTab,
   onDragEndTab,
   onDragStartDivider,
   onDragEndDivider,
 }) => {
+  const treeRef = useRef<HTMLDivElement>(null);
+  const [originGroups, setOriginGroups] = useState<OriginGroup[]>([]);
+  const [relatedTabId, setRelatedTabId] = useState<number | null>(null);
   const [editingTagTabId, setEditingTagTabId] = useState<number | null>(null);
   const [tagInput, setTagInput] = useState('');
   const [tagTone, setTagTone] = useState<TagTone>('medium');
@@ -88,10 +106,73 @@ export const TabTree: React.FC<TabTreeProps> = ({
 
   const effectiveRows: WorkspaceTreeRow[] =
     rows ?? (items ?? []).map((item) => ({ kind: 'tab', item }));
+  const visibleNodes = new Map<number, TabNode>();
+  const collectNodes = (item: TreeTabItem) => {
+    visibleNodes.set(item.node.tabId, item.node);
+    item.children.forEach(collectNodes);
+  };
+  effectiveRows.forEach(row => { if (row.kind === 'tab') collectNodes(row.item); });
   const maxDepthOf = (item: TreeTabItem): number =>
     Math.max(item.depth, ...item.children.map(maxDepthOf));
   const maxDepth = Math.max(1, ...effectiveRows.map((row) => row.kind === 'tab' ? maxDepthOf(row.item) : 0));
   const indentStep = Math.min(DEFAULT_INDENT_STEP, MAX_TREE_INDENT / maxDepth);
+
+  // Measure actual visible rows: collapsed subtrees and dividers can sit between siblings.
+  useLayoutEffect(() => {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const measure = () => {
+      const bounds = tree.getBoundingClientRect();
+      const grouped = new Map<number, { x: number; tipX: number; sourceY: number; targetIds: number[]; targetYs: number[] }>();
+      for (const node of visibleNodes.values()) {
+        if (!node.createdFrom) continue;
+        const source = visibleNodes.get(node.createdFrom.tabId);
+        if (!source || source.parentTabId !== node.parentTabId || source.workspaceId !== node.workspaceId) continue;
+        const sourceRow = tree.querySelector<HTMLElement>(`#tab-row-${source.tabId}`);
+        const targetRow = tree.querySelector<HTMLElement>(`#tab-row-${node.tabId}`);
+        if (!sourceRow || !targetRow) continue;
+        const a = sourceRow.getBoundingClientRect();
+        const b = targetRow.getBoundingClientRect();
+        const rowLeft = a.left - bounds.left;
+        const isRoot = rowLeft < 1;
+        const x = isRoot || indentStep < 12 ? -6.5 : Math.round((rowLeft - 7) * 2) / 2;
+        const tipX = x + 3;
+        const sourceY = a.top - bounds.top + a.height / 2;
+        const targetY = b.top - bounds.top + b.height / 2;
+        let entry = grouped.get(source.tabId);
+        if (!entry) {
+          entry = { x, tipX, sourceY, targetIds: [], targetYs: [] };
+          grouped.set(source.tabId, entry);
+        }
+        entry.targetIds.push(node.tabId);
+        entry.targetYs.push(targetY);
+      }
+      const groups: OriginGroup[] = [...grouped.entries()].map(([sourceId, entry]) => {
+        const allYs = [entry.sourceY, ...entry.targetYs];
+        return {
+          sourceId,
+          targetIds: entry.targetIds,
+          x: entry.x,
+          tipX: entry.tipX,
+          sourceY: entry.sourceY,
+          targetYs: entry.targetYs,
+          minY: Math.min(...allYs),
+          maxY: Math.max(...allYs),
+        };
+      });
+      setOriginGroups(previous => JSON.stringify(previous) === JSON.stringify(groups) ? previous : groups);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(tree);
+    return () => observer.disconnect();
+  }, [items, rows, forceExpanded, indentStep]);
+
+  const activeOrigins = new Set(originGroups.filter(group =>
+    group.sourceId === relatedTabId || group.targetIds.includes(relatedTabId ?? -1)
+  ).map(group => group.sourceId));
+  const linkedTabs = new Set(originGroups.filter(group => activeOrigins.has(group.sourceId))
+    .flatMap(group => [group.sourceId, ...group.targetIds]));
 
   const isSameWorkspaceDividerDrag =
     workspaceId !== null &&
@@ -389,9 +470,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const displayedTag = isEditingTag
       ? (previewLabel ? { label: previewLabel, tone: tagTone } : node.autoTag)
       : tag;
+    const sourceTitle = node.createdFrom
+      ? visibleNodes.get(node.createdFrom.tabId)?.title || node.createdFrom.title
+      : null;
     const details = [
       node.title || node.url || '新标签页',
       node.url,
+      sourceTitle ? `来自：${sourceTitle}` : '',
       displayedTag ? `标签：${displayedTag.label}` : '',
       depth > 0 ? `第 ${depth + 1} 层 · ${ancestors.map((ancestor) => ancestor.title || ancestor.url || '新标签页').join(' › ')}` : '',
     ].filter(Boolean).join('\n');
@@ -418,6 +503,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           id={`tab-row-${node.tabId}`}
           className={[
             'tab-row',
+            linkedTabs.has(node.tabId) ? 'is-origin-related' : '',
             isPrimaryActive ? 'is-active' : '',
             isSecondaryActive ? 'is-window-active' : '',
             node.discarded ? 'is-discarded' : '',
@@ -427,6 +513,10 @@ export const TabTree: React.FC<TabTreeProps> = ({
           ]
             .filter(Boolean)
             .join(' ')}
+          onMouseEnter={() => setRelatedTabId(node.tabId)}
+          onMouseLeave={() => setRelatedTabId(null)}
+          onFocus={() => setRelatedTabId(node.tabId)}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setRelatedTabId(null); }}
           draggable={!isEditingTag && !isMenuOpen}
           tabIndex={0}
           aria-label={node.title || node.url || '新标签页'}
@@ -617,7 +707,24 @@ export const TabTree: React.FC<TabTreeProps> = ({
           )}
 
           <div className="tab-hover-actions" onClick={(e) => e.stopPropagation()} onDragStart={(e) => e.preventDefault()}>
-            <button
+            {inlineActionsTabId === node.tabId ? <>
+              <button className="icon-btn icon-btn-sm" title="新建同级标签页（默认）" aria-label="新建同级标签页"
+                onClick={() => sendMessage({ type: 'CREATE_SIBLING_TAB', sourceTabId: node.tabId })}>
+                <Plus size={13} />
+              </button>
+              <button className="icon-btn icon-btn-sm" title="复制副本" aria-label="复制副本"
+                onClick={() => sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId })}>
+                <Copy size={12} />
+              </button>
+              <button className="icon-btn icon-btn-sm" title="手动打标签" aria-label="手动打标签"
+                onClick={(e) => {
+                  setMenuTabId(null);
+                  setPopoverAnchor(e.currentTarget);
+                  openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium');
+                }}>
+                <Tag size={12} />
+              </button>
+            </> : <button
               className="icon-btn icon-btn-sm"
               title="更多操作"
               aria-label="更多操作"
@@ -630,7 +737,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
               }}
             >
               <MoreHorizontal size={14} />
-            </button>
+            </button>}
             <button
               className="icon-btn icon-btn-sm tab-quick-close"
               title="关闭标签（按住 Shift / Alt 点击关闭整棵子树）"
@@ -652,8 +759,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
               <button className="popover-item" role="menuitem" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
+                sendMessage({ type: 'CREATE_SIBLING_TAB', sourceTabId: node.tabId });
+              }}><Plus size={13} />新建同级标签页<span className="tab-create-default">默认</span></button>
+              <button className="popover-item" role="menuitem" onClick={() => {
+                setMenuTabId(null);
+                popoverAnchor.focus();
                 sendMessage({ type: 'CREATE_CHILD_TAB', parentTabId: node.tabId });
-              }}><Plus size={13} />新建子标签</button>
+              }}><CornerDownRight size={13} />新建子标签页</button>
               <button className="popover-item" role="menuitem" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
@@ -746,7 +858,31 @@ export const TabTree: React.FC<TabTreeProps> = ({
   };
 
   return (
-    <div className="tree-list" style={{ '--tree-indent': `${indentStep}px` } as React.CSSProperties}>
+    <div ref={treeRef} className="tree-list" style={{ '--tree-indent': `${indentStep}px` } as React.CSSProperties}>
+      <svg className="tab-origin-links" aria-hidden="true">
+        {originGroups.map(group => {
+          const r = Math.min(2.5, (group.maxY - group.minY) / 4);
+          const allYs = [group.sourceY, ...group.targetYs];
+          const midTicks = allYs
+            .filter(y => y > group.minY + 0.5 && y < group.maxY - 0.5)
+            .map(y => `M ${group.x} ${y} H ${group.tipX}`)
+            .join(' ');
+          const d = `M ${group.tipX} ${group.minY} Q ${group.x} ${group.minY} ${group.x} ${group.minY + r} V ${group.maxY - r} Q ${group.x} ${group.maxY} ${group.tipX} ${group.maxY} ${midTicks}`;
+          const isHighlighted = activeOrigins.has(group.sourceId);
+          const isDimmed = activeOrigins.size > 0 && !isHighlighted;
+          return (
+            <g
+              key={group.sourceId}
+              data-source-tab={group.sourceId}
+              data-target-tab={group.targetIds.join(',')}
+              className={isHighlighted ? 'is-highlighted' : isDimmed ? 'is-dimmed' : ''}
+            >
+              <path d={d} />
+              <circle className="origin-source-dot" cx={group.tipX} cy={group.sourceY} r="1.4" />
+            </g>
+          );
+        })}
+      </svg>
       {effectiveRows.map((row) =>
         row.kind === 'divider' ? renderDivider(row.divider) : renderBranch(row.item, [])
       )}

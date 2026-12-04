@@ -6,7 +6,7 @@
     <title>TabSpace 树形侧栏回归场景（模拟数据）</title>
     <style>
       body { margin: 0; padding: 8px; background: var(--bg-canvas); }
-      #review { width: 304px; --ws-accent: #ff3b30; --ws-rgb: 255, 59, 48; --ws-active-bg: #fff0ef; --ws-tree-line: #ffc4c0; }
+      #review { width: 304px; }
     </style>
   </head>
   <body>
@@ -61,7 +61,7 @@
         });
       }
       createRoot(document.getElementById('review')).render(React.createElement(Review));
-      window.treeReview = { messages, reset, getNodes: () => nodes, setWidth: width => {
+      window.treeReview = { messages, reset, updateNode: (id, changes) => { Object.assign(nodes.find(n => n.tabId === id), changes); redraw(); }, getNodes: () => nodes, setWidth: width => {
         document.getElementById('review').style.width = `${width}px`;
       } };
     </script>

@@ -87,7 +87,7 @@ let initPromise: Promise<void> | null = null;
 const internalGroupOps = new Set<number>();
 let internalGroupCreateDepth = 0;
 const internalGroupingTabs = new Map<number, { workspaceId: string; token: symbol }>();
-const pendingChildParentMap = new Map<number, { workspaceId: string | null; parentTabId: number }>();
+const pendingChildParentMap = new Map<number, { workspaceId: string | null; parentTabId: number | null; createdFrom?: TabNode['createdFrom'] }>();
 const subtreeClosingTabs = new Set<number>();
 const dedupClosingTabs = new Set<number>();
 const skipDedupTabs = new Set<number>();
@@ -681,6 +681,7 @@ function tabFromChrome(
     windowId: tab.windowId,
     workspaceId,
     parentTabId: parentTabIdOverride !== undefined ? parentTabIdOverride : prev?.parentTabId ?? null,
+    createdFrom: prev?.createdFrom,
     order: tab.index,
     url,
     title,
@@ -1433,7 +1434,9 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   const pending = pendingChildParentMap.get(tab.id);
   if (pending) {
     pendingChildParentMap.delete(tab.id);
+    if (state.tabs[tab.id]?.createdFrom || state.tabs[tab.id]?.parentTabId === pending.parentTabId) return;
     const node = tabFromChrome(tab, undefined, pending.workspaceId, pending.parentTabId, false);
+    node.createdFrom = pending.createdFrom;
     state.tabs[tab.id] = node;
     if (pending.workspaceId) {
       const ws = findWorkspaceById(pending.workspaceId);
@@ -2427,28 +2430,54 @@ async function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       }
     }
 
+    case 'CREATE_SIBLING_TAB':
     case 'CREATE_CHILD_TAB': {
-      const parent = state.tabs[msg.parentTabId];
-      if (!parent) return { ok: false };
-      const created = await chrome.tabs.create({
-        windowId: parent.windowId,
-        index: parent.order + 1,
-        active: true,
-      });
-      if (created.id !== undefined) {
-        pendingChildParentMap.set(created.id, {
-          workspaceId: parent.workspaceId,
-          parentTabId: parent.tabId,
-        });
-        const node = tabFromChrome(created, state.tabs[created.id], parent.workspaceId, parent.tabId, false);
-        state.tabs[created.id] = node;
-        if (parent.workspaceId) {
-          const ws = findWorkspaceById(parent.workspaceId);
-          if (ws) await syncTabsToChromeGroup(ws, [created.id]);
+      const source = state.tabs[msg.type === 'CREATE_SIBLING_TAB' ? msg.sourceTabId : msg.parentTabId];
+      if (!source) return { ok: false };
+      const sibling = msg.type === 'CREATE_SIBLING_TAB';
+      const parentTabId = sibling ? source.parentTabId : source.tabId;
+      // Place siblings after the source subtree in the browser strip as well.
+      const subtree = new Set([source.tabId]);
+      let size = 0;
+      while (size !== subtree.size) {
+        size = subtree.size;
+        for (const tab of Object.values(state.tabs)) {
+          if (tab.parentTabId !== null && subtree.has(tab.parentTabId)) subtree.add(tab.tabId);
         }
-        persistAndBroadcast();
       }
-      return { ok: true };
+      try {
+        const browserTabs = await chrome.tabs.query({ windowId: source.windowId });
+        const indexes = browserTabs.filter(t => t.id !== undefined && (sibling ? subtree.has(t.id) : t.id === source.tabId)).map(t => t.index);
+        const index = indexes.length ? Math.max(...indexes) + 1 : undefined;
+        const created = await chrome.tabs.create({ windowId: source.windowId, index, active: true });
+        if (created.id === undefined) return { ok: false };
+        const context = {
+          workspaceId: source.workspaceId,
+          parentTabId,
+          createdFrom: sibling ? { tabId: source.tabId, title: source.title || source.url || '新标签页' } : undefined,
+        };
+        pendingChildParentMap.set(created.id, context);
+        // onCreated may run before or after the create promise resolves.
+        setTimeout(() => pendingChildParentMap.delete(created.id!), 5000);
+        const node = tabFromChrome(created, state.tabs[created.id], source.workspaceId, parentTabId, false);
+        node.createdFrom = context.createdFrom;
+        state.tabs[created.id] = node;
+        if (sibling) positionSiblingOrder(source.workspaceId, parentTabId, created.id, source.tabId, 'after');
+        else if (state.tabs[source.tabId]) state.tabs[source.tabId].collapsed = false;
+        if (source.workspaceId) {
+          const ws = findWorkspaceById(source.workspaceId);
+          if (ws) {
+            ws.collapsed = false;
+            ws.activeTab = 'tree';
+            if (sibling && parentTabId === null) insertTabInRootOrder(ws, created.id, source.tabId, 'after');
+            await syncTabsToChromeGroup(ws, [created.id]);
+          }
+        }
+        persistAndBroadcast(true);
+        return { ok: true, tabId: created.id };
+      } catch {
+        return { ok: false };
+      }
     }
 
     case 'DUPLICATE_TAB': {

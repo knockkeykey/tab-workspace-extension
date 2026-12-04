@@ -1,11 +1,11 @@
 // Run with the dev server on port 5186: ego-browser nodejs < tests/promoLayout.browser.mjs
-const spaceName = 'TabSpace 1280x800 宣传图验收';
+const spaceName = 'TabSpace 清晰度选项验收';
 const entry = (await listTaskSpaces()).find((space) => space.name === spaceName);
 const task = !entry ? await taskSpace(spaceName) : entry.ownership === 'user' ? await claimTaskSpace(entry.id) : await taskSpace(entry.id);
 const page = (await task.pages())[0] ?? await task.adopt((await task.tabs())[0].page);
 await page.goto('http://127.0.0.1:5186/demo.html');
 const failures = [];
-if (await page.evaluate(() => [...document.querySelectorAll('button')].some(button => ['1x', '2x'].includes(button.textContent.trim())))) throw new Error('Export scale controls must be removed');
+if (await page.evaluate(() => document.querySelectorAll('[aria-label="导出清晰度"] button').length !== 2)) throw new Error('Expected 1x and 2x export controls');
 for (const size of ['440×280', '1280×800', '1400×560']) {
   await page.click(`loc=role:button[name="${size}"]`);
   for (const name of ['01 树形与标签', '02 分组与工作区', '03 快捷操作与归档', '04 效率小组件', '05 工作区待办与双主题', '06 快速拖入工作区']) {
@@ -18,6 +18,27 @@ for (const size of ['440×280', '1280×800', '1400×560']) {
       const canvas = document.querySelector('.promo-canvas');
       const bounds = canvas.getBoundingClientRect();
       const scale = bounds.width / canvas.offsetWidth;
+      if (canvas.classList.contains('scene-widgets')) {
+        const cards = [...canvas.querySelectorAll('.widget-card, .ws-card')];
+        if (cards.length !== 3 || !cards[2]?.matches('#ws-card-ws_dev')) errors.push('Widgets must be followed by a workspace');
+        const frame = canvas.querySelector('.promo-device-frame').getBoundingClientRect();
+        for (const card of cards) {
+          const rect = card.getBoundingClientRect();
+          if (rect.top < frame.top || rect.bottom > frame.bottom - 1) errors.push('Clipped widget or workspace');
+        }
+        if (canvas.querySelectorAll('#ws-card-ws_dev .tab-row').length !== 2) errors.push('Workspace must show two tabs');
+      }
+      if (canvas.classList.contains('scene-workspace-actions')) {
+        const actions = [...canvas.querySelectorAll('#tab-row-1001 .tab-hover-actions button')];
+        const expected = ['新建同级标签页', '复制副本', '手动打标签', '关闭标签'];
+        if (actions.map(button => button.getAttribute('aria-label')).join() !== expected.join()) errors.push('Missing inline tab actions');
+        const row = canvas.querySelector('#tab-row-1001').getBoundingClientRect();
+        for (const button of actions) {
+          const style = getComputedStyle(button);
+          const rect = button.getBoundingClientRect();
+          if (style.visibility !== 'visible' || rect.width === 0 || rect.left < row.left || rect.right > row.right) errors.push(`Hidden or clipped action: ${button.getAttribute('aria-label')}`);
+        }
+      }
       if (canvas.classList.contains('size-1280x800')) {
         const subject = canvas.querySelector('.center-single-panel,.center-chrome-window,.center-dual-todos');
         const subjectRect = subject.getBoundingClientRect();

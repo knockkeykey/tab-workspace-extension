@@ -189,7 +189,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
       {
         id: 'c3_row',
         text: '单行 4 个高频操作',
-        sub: '1. 新建子标签\n2. 复制副本\n3. 手动打标签\n4. 关闭标签',
+        sub: '1. 新建同级标签页\n2. 复制副本\n3. 手动打标签\n4. 关闭标签',
         x: 960,
         y: 196,
         width: 360,
@@ -476,6 +476,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
 
   const [sceneId, setSceneId] = useState<PromoSceneId>(initialScene);
   const [canvasSize, setCanvasSize] = useState<PromoCanvasSize>('1280x800');
+  const [exportScale, setExportScale] = useState<1 | 2>(1);
   const [bgStyle, setBgStyle] = useState<PromoBgStyle>('paper');
   const [showDoodles, setShowDoodles] = useState(true);
   const [panelTheme, setPanelTheme] = useState<'light' | 'dark'>('light');
@@ -521,6 +522,8 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
   }, [sceneId, canvasSize]);
 
   const [canvasW, canvasH] = PROMO_DIMENSIONS[canvasSize];
+  const exportDimensions = `${canvasW * exportScale}×${canvasH * exportScale}`;
+  const exportSuffix = exportScale === 2 ? '@2x' : '';
   const compact = canvasSize === '440x280';
 
   const handleSelectScene = (id: PromoSceneId) => {
@@ -751,7 +754,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     await document.fonts.ready;
     measureAnchorsRef.current();
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    const dataUrl = await capturePromoPng(canvasRef.current, canvasW, canvasH);
+    const dataUrl = await capturePromoPng(canvasRef.current, canvasW, canvasH, exportScale);
     const a = document.createElement('a');
     a.download = filename;
     a.href = dataUrl;
@@ -765,9 +768,9 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
     await new Promise((r) => window.setTimeout(r, 40));
     try {
       await captureCurrentCanvas(
-        `tabspace-${scene.order}-${scene.id}-${canvasW}x${canvasH}.png`
+        `tabspace-${scene.order}-${scene.id}-${canvasW}x${canvasH}${exportSuffix}.png`
       );
-      setStatusMsg(`已导出 ${canvasW}×${canvasH} PNG`);
+      setStatusMsg(`已导出 ${exportDimensions} PNG`);
       window.setTimeout(() => setStatusMsg(''), 2800);
     } catch (err) {
       console.error('Export PNG failed:', err);
@@ -791,13 +794,13 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
         setBgStyle(item.defaultBg);
         await new Promise((r) => window.setTimeout(r, 320));
         await captureCurrentCanvas(
-          `tabspace-${item.order}-${item.id}-${canvasW}x${canvasH}.png`
+          `tabspace-${item.order}-${item.id}-${canvasW}x${canvasH}${exportSuffix}.png`
         );
         await new Promise((r) => window.setTimeout(r, 180));
       }
       setSceneId(prevScene);
       setBgStyle(prevBg);
-      setStatusMsg(`全部 ${PROMO_SCENES.length} 张 ${canvasW}×${canvasH} PNG 导出完成`);
+      setStatusMsg(`全部 ${PROMO_SCENES.length} 张 ${exportDimensions} PNG 导出完成`);
       window.setTimeout(() => setStatusMsg(''), 3200);
     } catch (err) {
       console.error('Batch export failed:', err);
@@ -844,6 +847,22 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                 <button key={size} type="button" className={`promo-seg-btn ${canvasSize === size ? 'active' : ''}`}
                   disabled={exporting} onClick={() => setCanvasSize(size)}>
                   {size.replace('x', '×')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="promo-toolbar-group">
+            <span className="promo-tb-label">清晰度</span>
+            <div className="promo-seg" role="group" aria-label="导出清晰度">
+              {([1, 2] as const).map((scale) => (
+                <button key={scale} type="button"
+                  className={`promo-seg-btn ${exportScale === scale ? 'active' : ''}`}
+                  aria-label={`${scale}x`}
+                  aria-pressed={exportScale === scale}
+                  title={`导出 ${canvasW * scale}×${canvasH * scale} PNG`}
+                  disabled={exporting} onClick={() => setExportScale(scale)}>
+                  {scale}x
                 </button>
               ))}
             </div>
@@ -1099,6 +1118,7 @@ export const PromoStudio: React.FC<PromoStudioProps> = ({
                         scene.id === 'workspace-actions' ? 'ws_ai' : undefined
                       }
                       demoQuickDropTabId={scene.id === 'quick-drop' ? 1005 : undefined}
+                      demoInlineActionsTabId={scene.id === 'workspace-actions' ? 1001 : undefined}
                       forceOpenAddMenu={scene.id === 'widgets'}
                     />
                   </div>

@@ -81,9 +81,9 @@ await page.evaluate(() => {
   frame.contentWindow.treeReview.setWidth(204);
 });
 await openMenu(108);
-assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建子标签');
+assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建同级标签页默认');
 await page.keyboard.press('ArrowDown');
-assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '复制副本');
+assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建子标签页');
 await page.keyboard.press('Escape');
 assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.getAttribute('aria-label')), '更多操作');
 await openMenu(108);
@@ -117,7 +117,9 @@ assert.equal(await page.evaluate(() => document.querySelector('iframe').contentD
 checks.push('keyboard + outside dismissal + live tag preview/cancel/save + viewport clamping');
 
 await openMenu(108);
-await page.click('loc=role:menuitem[name="新建子标签"]');
+await page.click('loc=role:menuitem[name*="新建同级标签页"]');
+await openMenu(108);
+await page.click('loc=role:menuitem[name="新建子标签页"]');
 await openMenu(108);
 await page.click('loc=role:menuitem[name="复制副本"]');
 await openMenu(108);
@@ -125,6 +127,7 @@ await page.click('loc=role:menuitem[name="关闭标签"]');
 await openMenu(100);
 await page.click('loc=role:menuitem[name="关闭整棵子树"]');
 const messages = await page.evaluate(() => document.querySelector('iframe').contentWindow.treeReview.messages);
+assert(messages.some(message => message.type === 'CREATE_SIBLING_TAB' && message.sourceTabId === 108));
 assert(messages.some(message => message.type === 'CREATE_CHILD_TAB' && message.parentTabId === 108));
 assert(messages.some(message => message.type === 'DUPLICATE_TAB' && message.tabId === 108));
 assert(messages.some(message => message.type === 'CLOSE_TAB' && message.tabId === 108 && !message.includeSubtree));
@@ -205,7 +208,57 @@ await page.evaluate(() => {
   frame.contentWindow.treeReview.reset();
 });
 await page.waitForSelector('#tab-row-108');
-await page.hover('#tab-row-108');
+await page.evaluate(() => {
+  const w = document.querySelector('iframe').contentWindow;
+  w.treeReview.updateNode(200, { createdFrom: { tabId: 100, title: '创建时的标题' } });
+});
+await page.waitForSelector('.tab-origin-links g');
+for (const width of [220, 320, 420]) {
+  await page.evaluate(width => {
+    const frame = document.querySelector('iframe');
+    frame.style.width = `${width}px`;
+    frame.contentWindow.treeReview.setWidth(width - 16);
+  }, width);
+  const origin = await page.evaluate(() => {
+    const doc = document.querySelector('iframe').contentDocument;
+    const source = doc.querySelector('#tab-row-100');
+    const sibling = doc.querySelector('#tab-row-200');
+    const link = doc.querySelector('.tab-origin-links g');
+    return { aligned: source.getBoundingClientRect().left === sibling.getBoundingClientRect().left,
+      linked: link.dataset.sourceTab === '100' && link.dataset.targetTab === '200',
+      compact: sibling.offsetHeight === source.offsetHeight,
+      noCaption: !sibling.textContent.includes('来自'),
+      titleWidth: sibling.querySelector('.tab-title').clientWidth };
+  });
+  assert(origin.aligned && origin.linked && origin.compact && origin.noCaption && origin.titleWidth >= 60, JSON.stringify(origin));
+  for (const tabId of [100, 200]) {
+    await page.hover(`#tab-row-${tabId}`);
+    const presentation = await page.evaluate(() => {
+      const doc = document.querySelector('iframe').contentDocument;
+      const view = doc.defaultView;
+      const linked = [...doc.querySelectorAll('.tab-row.is-origin-related')];
+      const source = doc.querySelector('#tab-row-100').getBoundingClientRect();
+      const bracket = doc.querySelector('.tab-origin-links g').getBoundingClientRect();
+      const tree = doc.querySelector('.tree-list').getBoundingClientRect();
+      const toggle = doc.querySelector('#tab-row-100 .tab-chevron').getBoundingClientRect();
+      return { count: linked.length, clearOfRow: bracket.right + 1 <= source.left,
+        clearOfContent: bracket.right + 0.5 < toggle.left,
+        noExtraIndent: source.left === tree.left && source.width === tree.width,
+        insideViewport: bracket.left >= 0,
+        noFrames: linked.every(row => view.getComputedStyle(row).boxShadow === 'none') };
+    });
+    assert(presentation.count === 2 && presentation.clearOfRow && presentation.clearOfContent && presentation.noExtraIndent && presentation.insideViewport && presentation.noFrames,
+      `Relation bracket sits cleanly in the outer gutter without colliding with active bars or content at ${width}px: ${JSON.stringify(presentation)}`);
+  }
+}
+await page.evaluate(() => {
+  const frame = document.querySelector('iframe');
+  frame.style.width = '320px';
+  frame.contentWindow.treeReview.setWidth(304);
+});
+await page.hover('#tab-row-200');
+assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.querySelectorAll('.tab-row.is-origin-related').length), 2, 'Hover highlights source and target together');
+checks.push('sibling visual bracket, paired hover, no caption, same depth and row height at 220/320/420px');
 console.log(JSON.stringify({ passed: checks }, null, 2));
 console.log(await page.screenshot({
   path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tree-layout-verified.png',

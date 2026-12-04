@@ -40,6 +40,7 @@ interface WorkspaceCardProps {
   hideDividers?: boolean;
   forceActiveTab?: 'tree' | 'todos';
   forceMenuOpen?: boolean;
+  inlineActionsTabId?: number;
   onMoveToCurrentWindow?: () => void;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
@@ -76,6 +77,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   hideDividers = false,
   forceActiveTab,
   forceMenuOpen = false,
+  inlineActionsTabId,
   onMoveToCurrentWindow,
   onDragStartTab,
   onDragEndTab,
@@ -460,6 +462,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   draggedTabId={draggedTabId}
                   draggedDivider={draggedDivider}
                   forceExpanded={forceExpanded}
+                  inlineActionsTabId={inlineActionsTabId}
                   onDragStartTab={onDragStartTab}
                   onDragEndTab={onDragEndTab}
                   onDragStartDivider={onDragStartDivider}

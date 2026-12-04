@@ -482,8 +482,13 @@
 
 .promo-reveal-row-actions #tab-row-1001 .tab-hover-actions {
   display: flex !important;
+  visibility: visible;
   opacity: 1 !important;
   pointer-events: auto !important;
+}
+
+.promo-reveal-row-actions #tab-row-1001 .tab-quick-close {
+  display: inline-flex;
 }
 
 .promo-device-frame {
@@ -1323,6 +1328,21 @@
 .size-440x280 .promo-drag-preview {
   left: 236px; top: 110px;
   transform: scale(0.55) rotate(-4deg); transform-origin: top left;
+}
+
+/* Keep both widgets and the workspace visible together in shorter formats. */
+.size-1400x560.scene-widgets .center-single-panel {
+  top: 14px;
+  bottom: auto;
+  height: 570px;
+  transform: scale(0.93);
+  transform-origin: top center;
+}
+
+.size-440x280.scene-widgets .center-single-panel {
+  left: 218px;
+  height: 570px;
+  transform: scale(0.44);
 }
 
 .size-440x280.scene-tree-tags .tab-row {

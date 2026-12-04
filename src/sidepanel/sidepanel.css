@@ -340,7 +340,7 @@
 
 /* Workspace body */
 .ws-body {
-  padding: 2px 6px 8px;
+  padding: 2px 6px 8px 10px;
 }
 
 .ws-empty {
@@ -382,6 +382,10 @@
   pointer-events: none;
 }
 
+.tree-children:not(:has(> .tree-branch:last-child > .tree-children))::before {
+  bottom: 16px;
+}
+
 .tab-row {
   position: relative;
   display: flex;
@@ -411,35 +415,50 @@
 }
 
 .tab-row.is-active {
+  z-index: 1;
   background: var(--ws-active-bg);
+  box-shadow: inset 0 0 0 1.5px var(--ws-active-border), var(--ws-active-shadow);
 }
 
-.tab-row.is-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 2.5px;
-  border-radius: 99px;
-  background: var(--ws-accent);
+.tab-row.is-active:hover {
+  background: var(--ws-active-hover-bg);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(var(--ws-rgb), calc(var(--ws-active-border-alpha) + 0.14)),
+    var(--ws-active-shadow);
 }
 
-/* Muted active-tab indicator for tabs active in OTHER browser windows */
+.tab-row.is-active .tab-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tab-row.is-active .tab-depth-label {
+  color: var(--ws-accent);
+  font-weight: 600;
+}
+
+.tab-row.is-active .tab-favicon-fallback {
+  background: rgba(var(--ws-rgb), 0.14);
+  color: var(--ws-accent);
+}
+
+.tab-row.is-active .tab-hover-actions .icon-btn {
+  color: color-mix(in srgb, var(--ws-accent) 40%, var(--text-secondary));
+}
+
+.tab-row.is-active .tab-hover-actions .icon-btn:hover {
+  background: rgba(var(--ws-rgb), 0.14);
+  color: var(--ws-accent);
+}
+
+/* Keep the connector outside the current tab's opaque highlight. */
+.tree-children > .tree-branch > .tab-row.is-active::before {
+  width: max(0px, calc(var(--tree-indent, 16px) - var(--tree-toggle-center)));
+}
+
+/* Tabs active in other windows stay muted so the current tab stands out. */
 .tab-row.is-window-active {
   background: var(--bg-surface-hover);
-}
-
-.tab-row.is-window-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2px;
-  border-radius: 99px;
-  background: var(--text-tertiary);
-  opacity: 0.55;
 }
 
 /* Sleeping/discarded tab: semi-transparent only, no icon */
@@ -3218,3 +3237,20 @@
 .dissolve-option span { min-width: 0; overflow-wrap: anywhere; }
 .dissolve-option small { display: block; margin-top: 4px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .confirm-dialog button:disabled { opacity: .5; cursor: default; }
+
+/* Same-level origin brackets sit cleanly in the outer left gutter, clear of active bars and row corners. */
+.tree-list { position: relative; }
+.tab-origin-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; color: var(--ws-accent, var(--accent-system)); }
+.tab-origin-links g { opacity: .28; transition: opacity 0.16s ease; }
+.tab-origin-links path { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.tab-origin-links circle { stroke: currentColor; stroke-width: 1.25; }
+.origin-source-dot { fill: var(--bg-surface); }
+.tab-origin-links .is-highlighted { opacity: .78; }
+.tab-origin-links .is-dimmed { opacity: .12; }
+.tab-row.is-origin-related:not(.is-active):not(.is-window-active):not(.drag-over-tab) {
+  background: rgba(var(--ws-rgb), .045);
+}
+.tab-row.is-origin-related:hover:not(.is-active):not(.drag-over-tab) {
+  background: rgba(var(--ws-rgb), .09);
+}
+.tab-create-default { margin-left: auto; color: var(--text-secondary); font-size: 10px; }

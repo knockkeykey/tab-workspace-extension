@@ -73,6 +73,7 @@ export interface SidePanelAppProps {
   initialSearchQuery?: string;
   forceOpenMenuWorkspaceId?: string;
   demoQuickDropTabId?: number;
+  demoInlineActionsTabId?: number;
   forceOpenAddMenu?: boolean;
 }
 
@@ -83,6 +84,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   initialSearchQuery = '',
   forceOpenMenuWorkspaceId,
   demoQuickDropTabId,
+  demoInlineActionsTabId,
   forceOpenAddMenu = false,
 }) => {
   const [state, setState] = useState<AppState | null>(staticState ?? null);
@@ -799,6 +801,7 @@ export const App: React.FC<SidePanelAppProps> = ({
         hideDividers={isSearching}
         forceActiveTab={entry.forceActiveTab}
         forceMenuOpen={forceOpenMenuWorkspaceId === entry.ws.id}
+        inlineActionsTabId={demoMode ? demoInlineActionsTabId : undefined}
         onMoveToCurrentWindow={
           isOtherWindow ? () => handleMoveWorkspaceToCurrentWindow(entry.ws) : undefined
         }
