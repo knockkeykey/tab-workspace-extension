@@ -451,7 +451,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
 
           <div className="ws-body">
             {currentActiveTab === 'tree' ? (
-              rows.length > 0 ? (
+              <>
                 <TabTree
                   rows={rows}
                   workspaceId={workspace.id}
@@ -468,9 +468,10 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   onDragStartDivider={onDragStartDivider}
                   onDragEndDivider={onDragEndDivider}
                 />
-              ) : (
-                <div className="ws-empty">暂无标签页，可拖入链接到此工作区</div>
-              )
+                {rows.length === 0 && (
+                  <div className="ws-empty">暂无标签页，可拖入链接到此工作区</div>
+                )}
+              </>
             ) : (
               <TodoList
                 workspaceId={workspace.id}

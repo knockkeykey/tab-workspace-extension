@@ -1,6 +1,7 @@
 import type {
   ArchivedTabSnapshot,
   TabNode,
+  Workspace,
   WorkspaceDivider,
   WorkspaceRootEntry,
 } from './types';
@@ -82,6 +83,47 @@ export function collectSubtreeIds(tabs: Record<number, TabNode>, rootTabId: numb
     }
   }
   return result;
+}
+
+/** Close one row while keeping its surviving children in its visual slot. */
+export function removeTabFromTree(
+  tabs: Record<number, TabNode>,
+  tabId: number,
+  workspace?: Workspace,
+  promoteChildren = true
+): void {
+  const removed = tabs[tabId];
+  if (!removed) return;
+  const children = promoteChildren
+    ? Object.values(tabs).filter(tab => tab.parentTabId === tabId)
+      .sort((a, b) => a.order - b.order || a.tabId - b.tabId)
+    : [];
+
+  // Complete partial/legacy ordering before the parent disappears from the tree.
+  if (workspace) {
+    const order = buildWorkspaceRootRows(
+      Object.values(tabs).filter(tab => tab.workspaceId === workspace.id),
+      workspace.dividers, workspace.rootOrder
+    );
+    workspace.rootOrder = order.flatMap<WorkspaceRootEntry>(row => row.kind === 'divider'
+      ? [{ kind: 'divider' as const, id: row.divider.id }]
+      : row.item.node.tabId === tabId
+        ? children.filter(tab => tab.workspaceId === workspace.id)
+          .map(tab => ({ kind: 'tab' as const, tabId: tab.tabId }))
+        : [{ kind: 'tab' as const, tabId: row.item.node.tabId }]);
+  }
+
+  if (children.length) {
+    const siblings = Object.values(tabs).filter(tab =>
+      tab.workspaceId === removed.workspaceId && tab.windowId === removed.windowId &&
+      tab.parentTabId === removed.parentTabId
+    ).sort((a, b) => a.order - b.order || a.tabId - b.tabId);
+    const next = siblings.flatMap(tab => tab.tabId === tabId ? children : [tab]);
+    const baseOrder = Math.min(...siblings.map(tab => tab.order));
+    next.forEach((tab, index) => { tab.order = baseOrder + index * 0.001; });
+    for (const child of children) child.parentTabId = removed.parentTabId;
+  }
+  delete tabs[tabId];
 }
 
 export interface ArchivedTreeItem {

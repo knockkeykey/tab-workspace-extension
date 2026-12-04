@@ -15,6 +15,8 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
+  Undo2,
+  Redo2,
   X,
 } from 'lucide-react';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
@@ -117,6 +119,42 @@ export const App: React.FC<SidePanelAppProps> = ({
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const historyLock = useRef(false);
+  const [historyPending, setHistoryPending] = useState(false);
+
+  const handleHistory = async (type: 'UNDO' | 'REDO') => {
+    if (historyLock.current || state?.history?.busy) return;
+    const label = type === 'UNDO' ? state?.history?.undoLabel : state?.history?.redoLabel;
+    if (!label) return;
+    historyLock.current = true;
+    setHistoryPending(true);
+    try {
+      const result = await sendMessage<{ ok: boolean; label?: string; error?: string; reopened?: number; skipped?: number; changed?: boolean }>({ type });
+      if (!result?.ok) showToast(result?.error || '恢复未完成，请重试');
+      else if (!result.changed) showToast('相关标签已变化，已跳过失效的记录');
+      else showToast(`${type === 'UNDO' ? '已撤回' : '已重做'}：${result.label}${result.reopened ? '（部分页面已重新打开）' : ''}${result.skipped ? '（已保留浏览器中的后续修改）' : ''}`);
+    } catch {
+      showToast('恢复未完成，请重试');
+    } finally {
+      historyLock.current = false;
+      setHistoryPending(false);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+      const key = event.key.toLowerCase();
+      const type = key === 'z' ? (event.shiftKey ? 'REDO' : 'UNDO') : !event.metaKey && key === 'y' ? 'REDO' : null;
+      if (!type) return;
+      event.preventDefault();
+      void handleHistory(type);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [state?.history, historyPending]);
 
   useEffect(() => {
     if (staticState) {
@@ -662,19 +700,12 @@ export const App: React.FC<SidePanelAppProps> = ({
 
   const handleQuickDropToNewWorkspace = async (tabId: number) => {
     const created = await sendMessage<{ ok: boolean; workspace?: Workspace }>({
-      type: 'CREATE_WORKSPACE',
+      type: 'CREATE_WORKSPACE_WITH_TAB',
+      tabId,
       windowId: effectiveActionWindowId,
     });
     if (!created?.ok || !created.workspace) return;
-    const moved = await sendMessage<{ ok: boolean }>({
-      type: 'MOVE_TAB',
-      tabId,
-      targetWorkspaceId: created.workspace.id,
-      targetParentTabId: null,
-    });
-    if (moved?.ok) {
-      showToast(`已新建「${created.workspace.name}」并移入`);
-    }
+    showToast(`已新建「${created.workspace.name}」并移入`);
   };
 
   const handleDropPanelItem = async (
@@ -997,6 +1028,20 @@ export const App: React.FC<SidePanelAppProps> = ({
           </div>
 
           <div className="sp-actions">
+            <button
+              className="icon-btn"
+              aria-label={state?.history?.undoLabel ? `撤回：${state.history.undoLabel}` : '撤回'}
+              title={state?.history?.undoLabel ? `撤回：${state.history.undoLabel} (⌘Z / Ctrl+Z)` : '暂无可撤回的操作'}
+              disabled={!state?.history?.undoLabel || state.history.busy || historyPending}
+              onClick={() => void handleHistory('UNDO')}
+            ><Undo2 size={15} /></button>
+            <button
+              className="icon-btn"
+              aria-label={state?.history?.redoLabel ? `重做：${state.history.redoLabel}` : '重做'}
+              title={state?.history?.redoLabel ? `重做：${state.history.redoLabel} (⌘⇧Z / Ctrl+Shift+Z)` : '暂无可重做的操作'}
+              disabled={!state?.history?.redoLabel || state.history.busy || historyPending}
+              onClick={() => void handleHistory('REDO')}
+            ><Redo2 size={15} /></button>
             <button
               className="icon-btn"
               title={hasExpandedSections ? '全部折叠工作区' : '全部展开工作区'}

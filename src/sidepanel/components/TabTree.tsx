@@ -19,6 +19,7 @@ import { getEffectiveTag } from '../../shared/tagEngine';
 import type { TreeTabItem, WorkspaceTreeRow } from '../../shared/tree';
 import type { TabNode, TagTone, WorkspaceDivider, WorkspaceRootEntry } from '../../shared/types';
 import { TabPopover } from './TabPopover';
+import { useTreeRemovalMotion } from './useTreeRemovalMotion';
 
 // Share the rendered geometry with all drag hit areas and insertion indicators.
 const DEFAULT_INDENT_STEP = 16;
@@ -183,8 +184,14 @@ export const TabTree: React.FC<TabTreeProps> = ({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(tree);
-    return () => observer.disconnect();
+    tree.addEventListener('tree-motion-end', measure);
+    return () => {
+      observer.disconnect();
+      tree.removeEventListener('tree-motion-end', measure);
+    };
   }, [items, rows, forceExpanded, indentStep]);
+
+  useTreeRemovalMotion(treeRef, effectiveRows, forceExpanded, indentStep);
 
   const activeOrigins = new Set(originGroups.filter(group =>
     group.sourceId === relatedTabId || group.targetIds.includes(relatedTabId ?? -1)
@@ -270,6 +277,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     return (
       <div
         key={`div-${divider.id}`}
+        data-tree-motion={`divider:${divider.id}`}
         className={[
           'tree-divider-row',
           divider.label ? 'has-label' : '',
@@ -496,7 +504,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
       node.url,
       sourceTitle ? `来自：${sourceTitle}` : '',
       displayedTag ? `标签：${displayedTag.label}` : '',
-      depth > 0 ? `第 ${depth + 1} 层 · ${ancestors.map((ancestor) => ancestor.title || ancestor.url || '新标签页').join(' › ')}` : '',
+      depth > 0 ? ancestors.map((ancestor) => ancestor.title || ancestor.url || '新标签页').join(' › ') : '',
     ].filter(Boolean).join('\n');
 
     const activeTabDrop =
@@ -519,6 +527,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
       <div className="tree-branch" key={node.tabId}>
         <div
           id={`tab-row-${node.tabId}`}
+          data-tree-motion={`tab:${node.tabId}`}
           className={[
             'tab-row',
             linkedTabs.has(node.tabId) ? 'is-origin-related' : '',
@@ -672,7 +681,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           {hasChildren ? (
             <button
               className="tab-chevron"
-              title={`${node.collapsed ? '展开子标签' : '折叠子标签'} · 第 ${depth + 1} 层`}
+              title={node.collapsed ? '展开子标签' : '折叠子标签'}
               aria-label={node.collapsed ? '展开子标签' : '折叠子标签'}
               aria-expanded={forceExpanded || !node.collapsed}
               onClick={(e) => {
@@ -683,9 +692,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
               {node.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             </button>
           ) : (
-            <span className="tab-chevron-spacer" title={details}>
-              {depth > 3 ? <span className="tab-depth-label">{depth + 1}</span> : null}
-            </span>
+            <span className="tab-chevron-spacer" title={details} />
           )}
 
           {node.status === 'loading' ? (

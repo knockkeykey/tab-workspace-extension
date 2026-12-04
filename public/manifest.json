@@ -8,6 +8,7 @@
     "tabGroups",
     "sidePanel",
     "storage",
+    "sessions",
     "alarms",
     "notifications",
     "scripting",

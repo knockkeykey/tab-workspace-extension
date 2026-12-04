@@ -1,4 +1,6 @@
+import { collectSubtreeIds, removeTabFromTree } from '../shared/tree';
 import { planSmartOrganize } from '../shared/smartOrganize';
+import { applyHistoryEntry, createHistoryEntry, HISTORY_LABELS, historyStatus, recordHistory, type HistoryData } from '../shared/history';
 import type { MockRuntimeBridge } from '../shared/runtime';
 import type {
   AppState,
@@ -40,6 +42,8 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
   let state = cloneState(initialState);
   const listeners = new Set<(event: BroadcastEvent) => void>();
   let nextTabId = 9000;
+  let history: HistoryData = { undo: [], redo: [] };
+  state.history = historyStatus(history);
 
   const emit = (evt: BroadcastEvent) => {
     for (const fn of listeners) {
@@ -48,6 +52,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
   };
 
   const emitState = () => {
+    state.history = historyStatus(history);
     emit({ type: 'STATE_UPDATED', state: cloneState(state) });
   };
 
@@ -67,8 +72,28 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
     if (changed) emitState();
   }, 1000);
 
-  const sendMessage = async <T = { ok: boolean }>(msg: RuntimeMessage): Promise<T> => {
+  const executeMessage = async <T = { ok: boolean }>(msg: RuntimeMessage): Promise<T> => {
     switch (msg.type) {
+      case 'UNDO':
+      case 'REDO': {
+        const direction = msg.type === 'UNDO' ? 'undo' : 'redo';
+        const entry = history[direction].pop();
+        if (!entry) return { ok: false } as T;
+        const before = cloneState(state);
+        const skipped = applyHistoryEntry(state, entry, direction);
+        const effective = direction === 'undo'
+          ? createHistoryEntry(state, before, entry.label)
+          : createHistoryEntry(before, state, entry.label);
+        if (effective) history[direction === 'undo' ? 'redo' : 'undo'].push(effective);
+        emitState();
+        return { ok: true, label: entry.label, skipped, changed: Boolean(effective) } as T;
+      }
+      case 'CREATE_WORKSPACE_WITH_TAB': {
+        if (!state.tabs[msg.tabId]) return { ok: false } as T;
+        const result = await executeMessage<{ ok: boolean; workspace: Workspace }>({ type: 'CREATE_WORKSPACE', windowId: msg.windowId });
+        await executeMessage({ type: 'MOVE_TAB', tabId: msg.tabId, targetWorkspaceId: result.workspace.id, targetParentTabId: null });
+        return result as T;
+      }
       case 'GET_STATE':
         return { ok: true, state: cloneState(state) } as unknown as T;
 
@@ -164,33 +189,11 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
       }
 
       case 'CLOSE_TAB': {
-        const toDelete = new Set<number>([msg.tabId]);
-        if (msg.includeSubtree) {
-          let added = true;
-          while (added) {
-            added = false;
-            for (const t of Object.values(state.tabs)) {
-              if (t.parentTabId !== null && toDelete.has(t.parentTabId) && !toDelete.has(t.tabId)) {
-                toDelete.add(t.tabId);
-                added = true;
-              }
-            }
-          }
-        } else {
-          const closing = state.tabs[msg.tabId];
-          for (const t of Object.values(state.tabs)) {
-            if (t.parentTabId === msg.tabId) {
-              t.parentTabId = closing?.parentTabId ?? null;
-            }
-          }
-        }
-        for (const id of toDelete) {
-          delete state.tabs[id];
-        }
-        for (const ws of state.workspaces) {
-          ws.rootOrder = ws.rootOrder.filter(
-            (e) => !(e.kind === 'tab' && toDelete.has(e.tabId))
-          );
+        const ids = msg.includeSubtree ? collectSubtreeIds(state.tabs, msg.tabId) : [msg.tabId];
+        for (const id of ids) {
+          const tab = state.tabs[id];
+          removeTabFromTree(state.tabs, id,
+            state.workspaces.find(ws => ws.id === tab?.workspaceId), !msg.includeSubtree);
         }
         emitState();
         return { ok: true } as T;
@@ -308,6 +311,8 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
       case 'MOVE_TAB': {
         const tab = state.tabs[msg.tabId];
         if (!tab) return { ok: false } as T;
+        const subtree = collectSubtreeIds(state.tabs, msg.tabId);
+        if (msg.targetParentTabId !== null && subtree.includes(msg.targetParentTabId)) return { ok: false } as T;
         const oldWs = tab.workspaceId
           ? state.workspaces.find((w) => w.id === tab.workspaceId)
           : undefined;
@@ -318,6 +323,11 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         }
         tab.workspaceId = msg.targetWorkspaceId;
         tab.parentTabId = msg.targetParentTabId;
+        const targetWindowId = state.workspaces.find((ws) => ws.id === msg.targetWorkspaceId)?.windowId ?? msg.targetWindowId ?? tab.windowId;
+        for (const id of subtree) {
+          state.tabs[id].workspaceId = msg.targetWorkspaceId;
+          state.tabs[id].windowId = targetWindowId;
+        }
         if (msg.targetWorkspaceId && msg.targetParentTabId === null) {
           const newWs = state.workspaces.find((w) => w.id === msg.targetWorkspaceId);
           if (newWs && !newWs.rootOrder.some((e) => e.kind === 'tab' && e.tabId === tab.tabId)) {
@@ -583,6 +593,17 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
     }
   };
 
+  const sendMessage = async <T = { ok: boolean }>(msg: RuntimeMessage): Promise<T> => {
+    const label = HISTORY_LABELS[msg.type];
+    const before = label ? cloneState(state) : null;
+    const result = await executeMessage<T>(msg);
+    if (before && label) {
+      recordHistory(history, createHistoryEntry(before, state, label));
+      emitState();
+    }
+    return result;
+  };
+
   return {
     bridge: {
       sendMessage,
@@ -594,6 +615,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
     getState: () => cloneState(state),
     resetState: (next) => {
       state = cloneState(next);
+      history = { undo: [], redo: [] };
       emitState();
     },
     destroy: () => {

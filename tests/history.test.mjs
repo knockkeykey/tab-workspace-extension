@@ -1,0 +1,354 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const source = await readFile(new URL('../src/background/index.ts', import.meta.url), 'utf8');
+const { outputFiles } = await build({
+  stdin: { contents: source + `\nglobalThis.harness = {
+    get state() { return state; }, get history() { return history; },
+    setState(next) { state = next; initPromise = Promise.resolve(); registerTrackedWindow(1, true); registerTrackedWindow(2); },
+    restart() { initPromise = null; history = { undo: [], redo: [] }; },
+    initial: createInitialState, message: handleMessage,
+  };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
+  bundle: true, write: false, platform: 'node', format: 'iife',
+});
+
+function setup({ sessions = true, lateClose = false } = {}) {
+  const listeners = {};
+  const events = (prefix) => Object.fromEntries([
+    'onInstalled', 'onStartup', 'onMessage', 'onCreated', 'onUpdated', 'onRemoved',
+    'onActivated', 'onMoved', 'onAttached', 'onDetached', 'onFocusChanged',
+  ].map((name) => [name, { addListener(fn) { listeners[`${prefix}.${name}`] = fn; } }]));
+  const inert = new Proxy({}, { get: (_, name) => String(name).startsWith('on') ? { addListener() {} } : async () => {} });
+  const live = new Map();
+  const groups = new Map([[7, { id: 7, title: '工作', color: 'red', windowId: 1 }]]);
+  const wins = new Set([1, 2]);
+  const recent = [];
+  const local = {};
+  const sessionStorage = {};
+  const pendingEvents = [];
+  const calls = [];
+  let nextId = 100;
+  let nextGroup = 8;
+  let failCreate = false;
+  let failGroup = false;
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  const event = async (name, ...args) => { if (listeners[name]) await listeners[name](...copy(args)); };
+  const byWindow = (windowId) => [...live.values()].filter((tab) => tab.windowId === windowId).sort((a, b) => a.index - b.index);
+  const reindex = (windowId) => byWindow(windowId).forEach((tab, index) => { tab.index = index; });
+  const makeTab = (id, windowId, index, groupId = -1) => ({ id, windowId, index, groupId, url: `https://example.test/${id}`, title: `页面 ${id}`, active: false, status: 'complete' });
+  const storage = (data) => ({
+    get: async (key) => ({ [key]: data[key] === undefined ? undefined : copy(data[key]) }),
+    set: async (values) => Object.assign(data, copy(values)),
+  });
+  const chrome = {
+    runtime: { ...events('runtime'), sendMessage: async () => {} },
+    alarms: inert, notifications: inert, sidePanel: inert,
+    storage: { local: storage(local), session: storage(sessionStorage) },
+    windows: {
+      ...events('windows'), WINDOW_ID_NONE: -1,
+      get: async (id) => { if (!wins.has(id)) throw new Error('missing window'); return { id, type: 'normal', incognito: false }; },
+      getAll: async () => [...wins].map((id) => ({ id, type: 'normal', focused: id === 1, incognito: false })),
+      create: async () => {
+        const id = Math.max(...wins) + 1;
+        wins.add(id);
+        const tab = makeTab(nextId++, id, 0);
+        live.set(tab.id, tab);
+        return { id, tabs: [copy(tab)] };
+      },
+    },
+    tabGroups: {
+      ...events('tabGroups'), TAB_GROUP_ID_NONE: -1,
+      get: async (id) => { if (!groups.has(id)) throw new Error('missing group'); return copy(groups.get(id)); },
+      update: async (id, props) => { Object.assign(groups.get(id), props); },
+      query: async () => [...groups.values()].map(copy),
+    },
+    tabs: {
+      ...events('tabs'),
+      query: async (query) => [...live.values()].filter((tab) => query.windowId === undefined || query.windowId === tab.windowId).map(copy),
+      get: async (id) => { if (!live.has(id)) throw new Error('missing tab'); return copy(live.get(id)); },
+      create: async (props) => {
+        if (failCreate) throw new Error('creation refused');
+        const windowId = props.windowId ?? 1;
+        const tab = { ...makeTab(nextId++, windowId, props.index ?? byWindow(windowId).length), url: props.url ?? 'chrome://newtab/' };
+        live.set(tab.id, tab);
+        await event('tabs.onCreated', tab);
+        calls.push(['create', tab.id]);
+        return copy(tab);
+      },
+      remove: async (ids) => {
+        for (const id of Array.isArray(ids) ? ids : [ids]) {
+          const tab = live.get(id);
+          if (!tab) throw new Error('missing tab');
+          recent.unshift({ ...copy(tab), sessionId: `session-${nextId++}` });
+          live.delete(id);
+          reindex(tab.windowId);
+          const notify = () => event('tabs.onRemoved', id, { windowId: tab.windowId, isWindowClosing: false });
+          if (lateClose) pendingEvents.push(notify); else await notify();
+          calls.push(['remove', id]);
+        }
+      },
+      group: async ({ tabIds, groupId, createProperties }) => {
+        if (failGroup) throw new Error('group refused');
+        for (const id of tabIds) if (!live.has(id)) throw new Error('missing tab');
+        const id = groupId ?? nextGroup++;
+        if (!groups.has(id)) groups.set(id, { id, windowId: createProperties.windowId, title: '', color: 'blue' });
+        for (const tabId of tabIds) live.get(tabId).groupId = id;
+        return id;
+      },
+      ungroup: async (ids) => { for (const id of Array.isArray(ids) ? ids : [ids]) if (live.has(id)) live.get(id).groupId = -1; },
+      move: async (ids, props) => {
+        const moving = (Array.isArray(ids) ? ids : [ids]).map((id) => live.get(id));
+        if (moving.some((tab) => !tab)) throw new Error('missing tab');
+        const targetWindow = props.windowId ?? moving[0].windowId;
+        const others = byWindow(targetWindow).filter((tab) => !moving.includes(tab));
+        const index = props.index < 0 ? others.length : Math.min(props.index, others.length);
+        for (const tab of moving) { if (tab.windowId !== targetWindow) tab.groupId = -1; tab.windowId = targetWindow; }
+        others.splice(index, 0, ...moving);
+        others.forEach((tab, i) => { tab.index = i; });
+        calls.push(['move', moving.map((tab) => tab.id), props]);
+        return copy(moving);
+      },
+    },
+  };
+  if (sessions) chrome.sessions = {
+    getRecentlyClosed: async () => recent.map((tab) => ({ tab: copy(tab), lastModified: 0 })),
+    restore: async (sessionId) => {
+      const index = recent.findIndex((tab) => tab.sessionId === sessionId);
+      if (index < 0) throw new Error('session expired');
+      const saved = recent.splice(index, 1)[0];
+      const tab = { ...saved, id: nextId++, groupId: -1 };
+      delete tab.sessionId;
+      live.set(tab.id, tab);
+      await event('tabs.onCreated', tab);
+      calls.push(['restore', tab.id]);
+      return { tab: copy(tab) };
+    },
+  };
+  const context = vm.createContext({ chrome, console, URL, setTimeout: () => 1, clearTimeout() {} });
+  vm.runInContext(outputFiles[0].text, context);
+  const h = context.harness;
+  const state = h.initial();
+  const ws = (id, windowId, chromeGroupId) => ({ id, name: id === 'ws' ? '工作' : '其他', color: 'red', windowId, chromeGroupId,
+    collapsed: false, activeTab: 'tree', todos: [], dividers: [], rootOrder: [], createdAt: 1, updatedAt: 1 });
+  state.workspaces = [ws('ws', 1, 7), ws('other', 2, null)];
+  state.panelOrder = state.workspaces.map(({ id }) => ({ kind: 'workspace', id }));
+  for (const [id, windowId, order, parentTabId] of [[1, 1, 0, null], [2, 1, 1, 1], [3, 1, 2, null]]) {
+    const ct = makeTab(id, windowId, order, id === 3 ? -1 : 7);
+    live.set(id, ct);
+    state.tabs[id] = { tabId: id, windowId, order, parentTabId, workspaceId: id === 3 ? null : 'ws', url: ct.url, title: ct.title,
+      active: false, collapsed: false, manualTag: null, autoTag: null, openedExternally: false, discarded: false, audible: false, muted: false };
+  }
+  state.workspaces[0].rootOrder = [{ kind: 'tab', tabId: 1 }];
+  h.setState(state);
+  return { h, live, wins, calls, sessionStorage, event, failCreation: () => { failCreate = true; }, failGrouping: () => { failGroup = true; },
+    allowGrouping: () => { failGroup = false; },
+    flush: async () => { for (const notify of pendingEvents.splice(0)) await notify(); } };
+}
+
+const tag = (tabId, label) => ({ type: 'SET_TAB_TAG', tabId, tag: { label, tone: 'soft' } });
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+for (const lateClose of [false, true]) for (const external of [false, true]) {
+  test(`root close promotes children into the original slot (late=${lateClose}, external=${external})`, async () => {
+    const { h, event, flush } = setup({ lateClose });
+    h.state.tabs[3].workspaceId = 'ws';
+    h.state.tabs[2].order = 20;
+    h.state.workspaces[0].rootOrder = [{ kind: 'tab', tabId: 3 }];
+    if (external) await event('tabs.onRemoved', 1, { windowId: 1, isWindowClosing: false });
+    else await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+    await flush();
+    assert.equal(h.state.tabs[2].parentTabId, null);
+    assert.deepEqual(plain(h.state.workspaces[0].rootOrder).map(ref => ref.tabId), [3, 2]);
+    assert.equal(h.state.tabs[1], undefined);
+  });
+}
+
+test('tag undo preserves later navigation; no-op preserves redo; new changes clear redo', async () => {
+  const { h, live, event } = setup();
+  await h.message(tag(1, '重要'));
+  Object.assign(live.get(1), { url: 'https://new.test/', title: '新标题' });
+  await event('tabs.onUpdated', 1, { url: 'https://new.test/' }, live.get(1));
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(h.state.tabs[1].manualTag, null);
+  assert.equal(h.state.tabs[1].url, 'https://new.test/');
+  assert.equal(h.state.tabs[1].title, '新标题');
+  await h.message({ type: 'SET_TAB_TAG', tabId: 1, tag: null });
+  assert.equal(h.history.redo.length, 1);
+  await h.message({ type: 'REDO' });
+  assert.equal(h.state.tabs[1].manualTag.label, '重要');
+  await h.message({ type: 'UNDO' });
+  await h.message(tag(1, '新修改'));
+  assert.equal(h.history.redo.length, 0);
+});
+
+for (const sessions of [true, false]) for (const lateClose of [true, false]) {
+  test(`continuous undo/redo survives closed subtree IDs (sessions=${sessions}, late events=${lateClose})`, async () => {
+    const { h, live, flush } = setup({ sessions, lateClose });
+    await h.message(tag(1, '根标签'));
+    await h.message({ type: 'MOVE_TAB', tabId: 1, targetWorkspaceId: null, targetParentTabId: null });
+    await h.message({ type: 'CLOSE_TAB', tabId: 1, includeSubtree: true });
+    await flush();
+    assert.equal(h.history.undo.length, 3);
+    assert.equal(Object.keys(h.state.tabs).length, 1);
+    const restored = await h.message({ type: 'UNDO' });
+    assert.equal(restored.ok, true);
+    assert.equal(restored.reopened, sessions ? 0 : 2);
+    const root = Object.values(h.state.tabs).find((tab) => tab.url.endsWith('/1'));
+    const child = Object.values(h.state.tabs).find((tab) => tab.url.endsWith('/2'));
+    assert.notEqual(root.tabId, 1);
+    assert.equal(child.parentTabId, root.tabId);
+    assert.equal(root.manualTag.label, '根标签');
+    assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+    assert.equal(h.state.tabs[root.tabId].workspaceId, 'ws');
+    await h.message({ type: 'UNDO' });
+    assert.equal(h.state.tabs[root.tabId].manualTag, null);
+    await h.message({ type: 'REDO' });
+    await h.message({ type: 'REDO' });
+    await h.message({ type: 'REDO' });
+    await flush();
+    assert.equal(live.size, 1);
+    assert.equal(h.state.tabs[root.tabId], undefined);
+  });
+}
+
+for (const closeTabs of [false, true]) {
+  test(`dissolve workspace reverses browser group and tree (closeTabs=${closeTabs})`, async () => {
+    const { h, live } = setup();
+    await h.message({ type: 'DELETE_WORKSPACE', workspaceId: 'ws', closeTabs });
+    assert.equal(h.state.workspaces.some((ws) => ws.id === 'ws'), false);
+    assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+    const ws = h.state.workspaces.find((ws) => ws.id === 'ws');
+    const tabs = Object.values(h.state.tabs).filter((tab) => tab.workspaceId === 'ws');
+    assert.equal(tabs.length, 2);
+    assert.equal(live.get(tabs[0].tabId).groupId, ws.chromeGroupId);
+    assert.equal(tabs.find((tab) => tab.parentTabId !== null).parentTabId, tabs.find((tab) => tab.parentTabId === null).tabId);
+    await h.message({ type: 'REDO' });
+    assert.equal(h.state.workspaces.some((ws) => ws.id === 'ws'), false);
+  });
+}
+
+test('archive undo/redo restores workspace without duplicating archive records', async () => {
+  const { h } = setup();
+  await h.message({ type: 'ARCHIVE_WORKSPACE', workspaceId: 'ws' });
+  assert.equal(h.state.archives.length, 1);
+  await h.message({ type: 'UNDO' });
+  assert.equal(h.state.archives.length, 0);
+  assert.equal(h.state.workspaces.filter((ws) => ws.id === 'ws').length, 1);
+  await h.message({ type: 'REDO' });
+  assert.equal(h.state.archives.length, 1);
+  assert.equal(h.state.workspaces.filter((ws) => ws.id === 'ws').length, 0);
+});
+
+test('new workspace + moving subtree is one step', async () => {
+  const { h } = setup();
+  const result = await h.message({ type: 'CREATE_WORKSPACE_WITH_TAB', tabId: 1, windowId: 1 });
+  assert.equal(result.ok, true);
+  assert.equal(h.history.undo.length, 1);
+  await h.message({ type: 'UNDO' });
+  assert.equal(h.state.workspaces.length, 2);
+  assert.equal(h.state.tabs[1].workspaceId, 'ws');
+  assert.equal(h.state.tabs[2].parentTabId, 1);
+});
+
+test('history is capped at 50 steps and survives worker reinitialization', async () => {
+  const { h, sessionStorage } = setup();
+  for (let i = 0; i < 53; i++) await h.message(tag(1, `标签${i}`));
+  assert.equal(h.history.undo.length, 50);
+  assert.equal(sessionStorage.tabspace_history_v1.undo.length, 50);
+  h.restart();
+  await h.message({ type: 'GET_STATE' });
+  assert.equal(h.history.undo.length, 50);
+  await h.message({ type: 'UNDO' });
+  assert.equal(h.state.tabs[1].manualTag.label, '标签51');
+});
+
+test('concurrent requests are serialized as distinct undo steps', async () => {
+  const { h } = setup();
+  await Promise.all([h.message(tag(1, '先')), h.message(tag(1, '后'))]);
+  await h.message({ type: 'UNDO' });
+  assert.equal(h.state.tabs[1].manualTag.label, '先');
+  await h.message({ type: 'UNDO' });
+  assert.equal(h.state.tabs[1].manualTag, null);
+});
+
+test('externally closed tab is not resurrected by undoing its previous tag edit', async () => {
+  const { h, live, event } = setup();
+  await h.message(tag(1, '标记'));
+  live.delete(1);
+  await event('tabs.onRemoved', 1, { windowId: 1, isWindowClosing: false });
+  const result = await h.message({ type: 'UNDO' });
+  assert.equal(result.ok, true);
+  assert.equal(h.state.tabs[1], undefined);
+  assert.equal(live.size, 2);
+});
+
+test('failed reopen leaves history retryable and no phantom tab', async () => {
+  const { h, failCreation } = setup({ sessions: false });
+  await h.message({ type: 'CLOSE_TAB', tabId: 1, includeSubtree: true });
+  failCreation();
+  const result = await h.message({ type: 'UNDO' });
+  assert.equal(result.ok, false);
+  assert.equal(h.history.undo.length, 1);
+  assert.equal(h.history.redo.length, 0);
+  assert.equal(h.state.tabs[1], undefined);
+});
+
+test('cross-window undo recreates a missing source window', async () => {
+  const { h, live, wins } = setup();
+  await h.message({ type: 'MOVE_WORKSPACE_TO_WINDOW', workspaceId: 'ws', targetWindowId: 2 });
+  wins.delete(1);
+  live.delete(3);
+  delete h.state.tabs[3];
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  const workspace = h.state.workspaces.find((ws) => ws.id === 'ws');
+  assert.notEqual(workspace.windowId, 1);
+  assert.equal(live.get(1).windowId, workspace.windowId);
+  assert.equal(live.get(2).windowId, workspace.windowId);
+  assert.equal(h.state.tabs[2].parentTabId, 1);
+});
+
+test('single-page close promotes children, undo restores tree and browser order', async () => {
+  const { h, live } = setup();
+  await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+  assert.equal(h.state.tabs[2].parentTabId, null);
+  const result = await h.message({ type: 'UNDO' });
+  assert.equal(result.ok, true);
+  const root = Object.values(h.state.tabs).find((tab) => tab.url.endsWith('/1'));
+  assert.equal(h.state.tabs[2].parentTabId, root.tabId);
+  assert.ok(live.get(root.tabId).index < live.get(2).index);
+});
+
+test('grouping failure after reopening can be retried without duplicate tabs', async () => {
+  const { h, live, failGrouping, allowGrouping } = setup({ sessions: false });
+  await h.message({ type: 'ARCHIVE_WORKSPACE', workspaceId: 'ws' });
+  failGrouping();
+  assert.equal((await h.message({ type: 'UNDO' })).ok, false);
+  assert.equal(live.size, 3);
+  allowGrouping();
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(live.size, 3);
+  const tabs = Object.values(h.state.tabs).filter((tab) => tab.workspaceId === 'ws');
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs.find((tab) => tab.url.endsWith('/2')).parentTabId, tabs.find((tab) => tab.url.endsWith('/1')).tabId);
+  assert.equal((await h.message({ type: 'REDO' })).ok, true);
+  assert.equal(live.size, 1, 'redo after retry repeats the entire archive operation');
+  assert.equal(h.state.archives.length, 1);
+  assert.equal(h.state.workspaces.some((ws) => ws.id === 'ws'), false);
+});
+
+test('smart organize multiple groups is a single reversible step', async () => {
+  const { h } = setup();
+  await h.message({ type: 'DELETE_WORKSPACE', workspaceId: 'ws', closeTabs: false });
+  const before = plain(h.state);
+  const { plan } = await h.message({ type: 'PREVIEW_SMART_ORGANIZE', windowId: 1 });
+  const count = h.history.undo.length;
+  assert.equal((await h.message({ type: 'SMART_ORGANIZE_UNGROUPED', windowId: 1, plan })).ok, true);
+  assert.equal(h.history.undo.length, count + 1);
+  await h.message({ type: 'UNDO' });
+  assert.deepEqual(plain(h.state.workspaces.map((ws) => ws.id)), before.workspaces.map((ws) => ws.id));
+  assert.equal(Object.values(h.state.tabs).every((tab) => tab.workspaceId === null), true);
+});

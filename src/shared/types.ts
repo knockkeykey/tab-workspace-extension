@@ -220,6 +220,7 @@ export interface AppState {
   windows?: WindowInfo[];
   archives: ArchivedWorkspace[];
   settings: Settings;
+  history?: { undoLabel: string | null; redoLabel: string | null; busy: boolean };
 }
 
 export interface ToastMessage {
@@ -229,6 +230,8 @@ export interface ToastMessage {
 
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
+  | { type: 'UNDO' | 'REDO' }
+  | { type: 'CREATE_WORKSPACE_WITH_TAB'; tabId: number; windowId?: number }
   | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId; windowId?: number }
   | { type: 'UPDATE_WORKSPACE'; workspaceId: string; patch: Partial<Pick<Workspace, 'name' | 'color' | 'collapsed' | 'activeTab'>> }
   | { type: 'MOVE_WORKSPACE_TO_WINDOW'; workspaceId: string; targetWindowId: number }

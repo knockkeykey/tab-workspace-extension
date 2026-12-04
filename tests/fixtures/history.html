@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 撤回验收（模拟浏览器数据）</title>
+    <style>body { margin: 0; } #root { width: 320px; height: 800px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { createDemoState } from '/src/demo/demoData';
+      import { setMockRuntime } from '/src/shared/runtime';
+      const controller = createDemoRuntime(createDemoState());
+      window.historyReview = controller;
+      setMockRuntime(controller.bridge);
+      createRoot(document.getElementById('root')).render(React.createElement(App, { embedded: true, demoMode: true }));
+    </script>
+  </body>
+</html>

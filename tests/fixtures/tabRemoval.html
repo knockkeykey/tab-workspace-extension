@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 删除与移动动效验收（模拟数据）</title>
+    <style>body { margin: 0; } #root { width: 320px; height: 600px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { createDemoState } from '/src/demo/demoData';
+      import { setMockRuntime } from '/src/shared/runtime';
+      function scenario({ partial = false, nested = false, collapsed = false, onlyTree = false } = {}) {
+        const state = createDemoState();
+        const ws = state.workspaces[0];
+        const sample = Object.values(state.tabs)[0];
+        ws.name = '删除节点 · 保留阅读位置';
+        ws.collapsed = false;
+        ws.activeTab = 'tree';
+        ws.dividers = onlyTree ? [] : [{ id: 'line', label: '后面的内容' }];
+        ws.todos = [];
+        ws.rootOrder = onlyTree ? [{ kind: 'tab', tabId: 1 }] : [
+          { kind: 'tab', tabId: 10 },
+          ...(!partial && !nested ? [{ kind: 'tab', tabId: 1 }] : []),
+          { kind: 'divider', id: 'line' }, { kind: 'tab', tabId: 20 },
+        ];
+        const node = (tabId, parentTabId, order, title) => ({ ...sample,
+          tabId, parentTabId, order, title, workspaceId: ws.id, windowId: 1,
+          active: false, collapsed: tabId === 1 && collapsed, createdFrom: undefined,
+          autoTag: null, manualTag: null, url: `https://example.test/${tabId}`,
+        });
+        state.tabs = Object.fromEntries([
+          node(10, null, 0, '前面的标签'), node(1, nested ? 10 : null, 1, '准备删除的父节点'),
+          node(2, 1, 50, '子页一 · 保留原位置'), node(3, 1, 60, '子页二 · 保留原位置'),
+          node(4, 2, 90, '孙页 · 保留层级'), node(20, nested ? 10 : null, 3, '后面的标签'),
+        ].filter(tab => !onlyTree || ![10, 20].includes(tab.tabId)).map(tab => [tab.tabId, tab]));
+        state.workspaces = [ws];
+        state.widgets = [];
+        state.panelOrder = [{ kind: 'workspace', id: ws.id }];
+        return state;
+      }
+      const controller = createDemoRuntime(scenario());
+      window.removalReview = { controller, reset: options => controller.resetState(scenario(options)) };
+      setMockRuntime(controller.bridge);
+      createRoot(document.getElementById('root')).render(React.createElement(App, { embedded: true, demoMode: true }));
+    </script>
+  </body>
+</html>
