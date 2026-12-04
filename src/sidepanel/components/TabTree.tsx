@@ -23,12 +23,13 @@ import { TabPopover } from './TabPopover';
 // Share the rendered geometry with all drag hit areas and insertion indicators.
 const DEFAULT_INDENT_STEP = 16;
 const MAX_TREE_INDENT = 48;
+const TREE_TOGGLE_CENTER = 13.5;
 
 type OriginGroup = {
   sourceId: number;
   targetIds: number[];
   x: number;
-  tipX: number;
+  onRail: boolean;
   sourceY: number;
   targetYs: number[];
   minY: number;
@@ -123,7 +124,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     if (!tree) return;
     const measure = () => {
       const bounds = tree.getBoundingClientRect();
-      const grouped = new Map<number, { x: number; tipX: number; sourceY: number; targetIds: number[]; targetYs: number[] }>();
+      const grouped = new Map<number, { baseX: number; onRail: boolean; sourceY: number; targetIds: number[]; targetYs: number[] }>();
       for (const node of visibleNodes.values()) {
         if (!node.createdFrom) continue;
         const source = visibleNodes.get(node.createdFrom.tabId);
@@ -135,31 +136,48 @@ export const TabTree: React.FC<TabTreeProps> = ({
         const b = targetRow.getBoundingClientRect();
         const rowLeft = a.left - bounds.left;
         const isRoot = rowLeft < 1;
-        const x = isRoot || indentStep < 12 ? -6.5 : Math.round((rowLeft - 7) * 2) / 2;
-        const tipX = x + 3;
+        const onRail = !isRoot;
+        const baseX = isRoot ? -5 : Math.round((rowLeft + TREE_TOGGLE_CENTER - indentStep) * 2) / 2;
         const sourceY = a.top - bounds.top + a.height / 2;
         const targetY = b.top - bounds.top + b.height / 2;
         let entry = grouped.get(source.tabId);
         if (!entry) {
-          entry = { x, tipX, sourceY, targetIds: [], targetYs: [] };
+          entry = { baseX, onRail, sourceY, targetIds: [], targetYs: [] };
           grouped.set(source.tabId, entry);
         }
         entry.targetIds.push(node.tabId);
         entry.targetYs.push(targetY);
       }
-      const groups: OriginGroup[] = [...grouped.entries()].map(([sourceId, entry]) => {
+      const rawGroups = [...grouped.entries()].map(([sourceId, entry]) => {
         const allYs = [entry.sourceY, ...entry.targetYs];
         return {
           sourceId,
           targetIds: entry.targetIds,
-          x: entry.x,
-          tipX: entry.tipX,
+          baseX: entry.baseX,
+          onRail: entry.onRail,
           sourceY: entry.sourceY,
           targetYs: entry.targetYs,
           minY: Math.min(...allYs),
           maxY: Math.max(...allYs),
         };
       });
+      // Co-align on the parent tree guide by default; only nudge overlapping sibling ranges on the same rail.
+      const lanesByRail = new Map<number, number[]>();
+      const groups: OriginGroup[] = rawGroups
+        .sort((a, b) => a.baseX - b.baseX || a.minY - b.minY)
+        .map(({ baseX, ...rest }) => {
+          const lanes = lanesByRail.get(baseX) ?? [];
+          let lane = lanes.findIndex((endY) => rest.minY > endY + 4);
+          if (lane === -1) {
+            lane = lanes.length;
+            lanes.push(rest.maxY);
+          } else {
+            lanes[lane] = rest.maxY;
+          }
+          lanesByRail.set(baseX, lanes);
+          const x = lane === 0 ? baseX : baseX - lane * 4.5;
+          return { ...rest, x, onRail: rest.onRail && lane === 0 };
+        });
       setOriginGroups(previous => JSON.stringify(previous) === JSON.stringify(groups) ? previous : groups);
     };
     measure();
@@ -861,13 +879,6 @@ export const TabTree: React.FC<TabTreeProps> = ({
     <div ref={treeRef} className="tree-list" style={{ '--tree-indent': `${indentStep}px` } as React.CSSProperties}>
       <svg className="tab-origin-links" aria-hidden="true">
         {originGroups.map(group => {
-          const r = Math.min(2.5, (group.maxY - group.minY) / 4);
-          const allYs = [group.sourceY, ...group.targetYs];
-          const midTicks = allYs
-            .filter(y => y > group.minY + 0.5 && y < group.maxY - 0.5)
-            .map(y => `M ${group.x} ${y} H ${group.tipX}`)
-            .join(' ');
-          const d = `M ${group.tipX} ${group.minY} Q ${group.x} ${group.minY} ${group.x} ${group.minY + r} V ${group.maxY - r} Q ${group.x} ${group.maxY} ${group.tipX} ${group.maxY} ${midTicks}`;
           const isHighlighted = activeOrigins.has(group.sourceId);
           const isDimmed = activeOrigins.size > 0 && !isHighlighted;
           return (
@@ -875,10 +886,24 @@ export const TabTree: React.FC<TabTreeProps> = ({
               key={group.sourceId}
               data-source-tab={group.sourceId}
               data-target-tab={group.targetIds.join(',')}
-              className={isHighlighted ? 'is-highlighted' : isDimmed ? 'is-dimmed' : ''}
+              className={[
+                group.onRail ? 'is-on-rail' : 'is-root-rail',
+                isHighlighted ? 'is-highlighted' : isDimmed ? 'is-dimmed' : '',
+              ].filter(Boolean).join(' ')}
             >
-              <path d={d} />
-              <circle className="origin-source-dot" cx={group.tipX} cy={group.sourceY} r="1.4" />
+              <path className="origin-track" d={`M ${group.x} ${group.minY} V ${group.maxY}`} />
+              {group.onRail && (
+                <circle className="origin-node-halo" cx={group.x} cy={group.sourceY} r="3.1" />
+              )}
+              <circle className="origin-source-dot" cx={group.x} cy={group.sourceY} r="2.1" />
+              {group.targetYs.map((targetY, idx) => (
+                <React.Fragment key={group.targetIds[idx]}>
+                  {group.onRail && (
+                    <circle className="origin-node-halo" cx={group.x} cy={targetY} r="2.7" />
+                  )}
+                  <circle className="origin-target-dot" cx={group.x} cy={targetY} r="1.8" />
+                </React.Fragment>
+              ))}
             </g>
           );
         })}

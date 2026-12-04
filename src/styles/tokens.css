@@ -31,7 +31,7 @@
   /* Theme-dependent alpha weights for workspace colors */
   --ws-border-alpha: 0.36;
   --ws-tint-alpha: 0.04;
-  --ws-tree-alpha: 0.38;
+  --ws-tree-alpha: 0.24;
   --ws-active-alpha: 0.11;
   --ws-active-hover-alpha: 0.15;
   --ws-active-border-alpha: 0.52;
@@ -71,7 +71,7 @@
 
   --ws-border-alpha: 0.46;
   --ws-tint-alpha: 0.075;
-  --ws-tree-alpha: 0.48;
+  --ws-tree-alpha: 0.30;
   --ws-active-alpha: 0.16;
   --ws-active-hover-alpha: 0.21;
   --ws-active-border-alpha: 0.62;
@@ -109,7 +109,7 @@
 
     --ws-border-alpha: 0.46;
     --ws-tint-alpha: 0.075;
-    --ws-tree-alpha: 0.48;
+    --ws-tree-alpha: 0.30;
     --ws-active-alpha: 0.16;
     --ws-active-hover-alpha: 0.21;
     --ws-active-border-alpha: 0.62;
@@ -158,8 +158,8 @@
   --ws-border: rgba(var(--ws-rgb), var(--ws-border-alpha));
   --ws-bg-tint: rgba(var(--ws-rgb), var(--ws-tint-alpha));
   --ws-tree-line: rgba(var(--ws-rgb), var(--ws-tree-alpha));
-  --ws-active-bg: color-mix(in srgb, rgb(var(--ws-rgb)) calc(var(--ws-active-alpha) * 100%), var(--bg-surface));
-  --ws-active-hover-bg: color-mix(in srgb, rgb(var(--ws-rgb)) calc(var(--ws-active-hover-alpha) * 100%), var(--bg-surface));
+  --ws-active-bg: rgba(var(--ws-rgb), var(--ws-active-alpha));
+  --ws-active-hover-bg: rgba(var(--ws-rgb), var(--ws-active-hover-alpha));
   --ws-active-border: rgba(var(--ws-rgb), var(--ws-active-border-alpha));
   --ws-active-shadow: 0 1px 3px rgba(var(--ws-rgb), var(--ws-active-glow-alpha)), 0 0 0 1px rgba(var(--ws-rgb), var(--ws-active-ring-alpha));
 
