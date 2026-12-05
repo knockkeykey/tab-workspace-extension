@@ -42,6 +42,7 @@ import {
 } from '../shared/widgets';
 import { playSedentaryChime, SedentaryWidget } from './components/SedentaryWidget';
 import { QuickDropDock } from './components/QuickDropDock';
+import { PlayingTabsButton } from './components/PlayingTabsButton';
 import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
@@ -1049,6 +1050,8 @@ export const App: React.FC<SidePanelAppProps> = ({
             >
               {hasExpandedSections ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
             </button>
+            <PlayingTabsButton tabs={state?.tabs} currentWindowId={currentWindowId}
+              windowLabelMap={windowLabelMap} onShowToast={showToast} />
             <button
               className="icon-btn"
               title="定位当前标签所在工作区"

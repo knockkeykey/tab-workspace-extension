@@ -33,12 +33,15 @@ export const TabPopover: React.FC<{
       ))}px`;
     };
     position();
+    const resizeObserver = new ResizeObserver(position);
+    resizeObserver.observe(popup);
     if (!popup.contains(document.activeElement)) {
       popup.querySelector<HTMLElement>('input, button')?.focus();
     }
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     return () => {
+      resizeObserver.disconnect();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };

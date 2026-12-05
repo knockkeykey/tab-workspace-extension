@@ -207,6 +207,7 @@ export interface Settings {
   dedupNormalizeUrl: boolean;
   todoReminderEnabled: boolean;
   todoReminderLeadMinutes: number; // default 15
+  tagRuleCatalogVersion?: number; // one-time built-in preset migration
   tagRules: TagRule[];
   smartGroupRules: SmartGroupRule[];
 }

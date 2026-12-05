@@ -149,6 +149,76 @@
   border-radius: 6px;
 }
 
+.sp-playing-button {
+  position: relative;
+  color: var(--accent-system);
+}
+
+.sp-playing-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 12px;
+  padding: 0 2px;
+  border-radius: 4px;
+  background: var(--bg-header);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-playing-menu {
+  width: 300px;
+}
+
+.sp-playing-item {
+  min-width: 0;
+  min-height: 44px;
+}
+
+.sp-playing-favicon,
+.sp-playing-status {
+  flex-shrink: 0;
+  color: var(--accent-system);
+}
+
+.sp-playing-favicon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  color: var(--text-secondary);
+}
+
+.sp-playing-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.sp-playing-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-playing-caption {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.sp-playing-status.is-muted {
+  color: var(--text-secondary);
+}
+
+.sp-playing-button:focus-visible,
+.sp-playing-item:focus-visible {
+  outline: 2px solid var(--accent-system);
+  outline-offset: -2px;
+}
+
 .icon-btn-xs {
   width: 18px;
   height: 18px;

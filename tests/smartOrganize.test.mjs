@@ -142,3 +142,41 @@ for (const closeTabs of [false, true]) {
     assert.equal(state.tabs[4].workspaceId, workspaceId);
   });
 }
+
+test('saving rule switches updates open tabs while preserving manual labels', async () => {
+  const { api, state } = setup();
+  state.tabs[3].url = 'https://chatgpt.com/c/abc';
+  state.tabs[4].url = 'https://chatgpt.com/c/manual';
+  state.tabs[4].manualTag = { label: '手动标签', tone: 'deep' };
+  const settings = state.settings;
+  const ai = settings.tagRules.find((rule) => rule.id === 'rule-ai-chat');
+  await api.message({ type: 'UPDATE_SETTINGS', settings });
+  assert.equal(state.tabs[3].autoTag, null);
+  ai.enabled = true;
+  await api.message({ type: 'UPDATE_SETTINGS', settings });
+  assert.equal(state.tabs[3].autoTag.label, 'AI 对话');
+  assert.equal(state.tabs[4].manualTag.label, '手动标签');
+  ai.enabled = false;
+  await api.message({ type: 'UPDATE_SETTINGS', settings });
+  assert.equal(state.tabs[3].autoTag, null);
+  assert.equal(state.tabs[4].manualTag.label, '手动标签');
+});
+
+test('importing legacy settings adds disabled presets and current backups preserve opt-ins', async () => {
+  const { api, state } = setup();
+  const legacyIds = new Set(['rule-ones-bug', 'rule-ones-subtask', 'rule-ones-req', 'rule-ones-general', 'rule-figma', 'rule-gitlab', 'rule-bilibili']);
+  const legacy = JSON.parse(JSON.stringify(state.settings));
+  delete legacy.tagRuleCatalogVersion;
+  legacy.tagRules = legacy.tagRules.filter((rule) => legacyIds.has(rule.id));
+  legacy.tagRules.forEach((rule) => { rule.enabled = true; });
+  await api.message({ type: 'IMPORT_STATE', payload: { settings: legacy } });
+  assert.equal(state.settings.tagRules.length, 41);
+  assert.ok(state.settings.tagRules.filter((rule) => rule.id.startsWith('rule-ones-')).every((rule) => !rule.enabled));
+  assert.ok(state.settings.tagRules.filter((rule) => !legacyIds.has(rule.id)).every((rule) => !rule.enabled));
+  const current = JSON.parse(JSON.stringify(state.settings));
+  current.tagRules.find((rule) => rule.id === 'rule-ai-chat').enabled = true;
+  current.tagRules.find((rule) => rule.id === 'rule-ones-general').enabled = true;
+  current.tagRules = current.tagRules.filter((rule) => rule.id !== 'rule-news');
+  await api.message({ type: 'IMPORT_STATE', payload: { settings: current } });
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.tagRules)), current.tagRules);
+});

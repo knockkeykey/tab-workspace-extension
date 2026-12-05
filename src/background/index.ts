@@ -9,9 +9,8 @@ import {
   HISTORY_STORAGE_KEY, historyStatus, recordHistory, remapHistoryTab, remapStateTab,
   type HistoryData, type HistoryEntry,
 } from '../shared/history';
-import { createInitialState, loadAppState, saveAppState } from '../shared/storage';
+import { createInitialState, loadAppState, migrateSettings, saveAppState } from '../shared/storage';
 import {
-  deriveSmartGroupRulesFromTagRules,
   evaluateTagRules,
   getCandidateDomRules,
   getEffectiveTag,
@@ -3265,10 +3264,11 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       if (Array.isArray(incoming.archives)) state.archives = incoming.archives;
       if (incoming.settings) {
         const merged = { ...state.settings, ...incoming.settings };
-        if (!Array.isArray(incoming.settings.smartGroupRules)) {
-          merged.smartGroupRules = deriveSmartGroupRulesFromTagRules(merged.tagRules);
+        if (Array.isArray(incoming.settings.tagRules)) {
+          merged.tagRuleCatalogVersion = incoming.settings.tagRuleCatalogVersion;
+          merged.smartGroupRules = incoming.settings.smartGroupRules!;
         }
-        state.settings = merged;
+        state.settings = migrateSettings(merged);
       }
       if (Array.isArray(incoming.workspaces)) {
         // Merge workspaces' todos & metadata without breaking active Chrome groups

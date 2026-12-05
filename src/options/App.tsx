@@ -11,7 +11,8 @@ import {
   Moon,
   Plus,
   RotateCcw,
-  Save,
+  Undo2,
+  Redo2,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -21,6 +22,7 @@ import { fetchAppState, sendMessage } from '../shared/runtime';
 import { DEFAULT_SMART_GROUP_RULES, DEFAULT_TAG_RULES } from '../shared/tagEngine';
 import { applyTheme } from '../shared/theme';
 import type { Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
+import { SettingsEditor } from './settingsEditor';
 import './options.css';
 
 const TONE_LIST: Array<{ value: TagTone; hint: string }> = [
@@ -56,14 +58,58 @@ export const App: React.FC = () => {
     null
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editor = useRef<SettingsEditor | null>(null);
+  const statusTimer = useRef<ReturnType<typeof setTimeout>>();
+  const undoShortcut = navigator.platform.includes('Mac') ? '⌘Z' : 'Ctrl+Z';
+  const redoShortcut = navigator.platform.includes('Mac') ? '⇧⌘Z' : 'Ctrl+Shift+Z';
+
+  const flashStatus = (message: string) => {
+    clearTimeout(statusTimer.current);
+    setStatus(message);
+    statusTimer.current = setTimeout(() => setStatus(''), 2400);
+  };
 
   useEffect(() => {
+    let cancelled = false;
     fetchAppState()
       .then((s) => {
-        setSettings(s.settings);
+        if (cancelled) return;
+        editor.current = new SettingsEditor(
+          s.settings,
+          async (next) => {
+            const result = await sendMessage<{ ok: boolean }>({ type: 'UPDATE_SETTINGS', settings: next });
+            if (!result?.ok) throw new Error('设置更新失败');
+          },
+          (next) => {
+            setSettings(next);
+            applyTheme(next.theme);
+          },
+          flashStatus,
+        );
+        setSettings(editor.current.current);
         applyTheme(s.settings.theme);
       })
-      .catch(() => {});
+      .catch(() => { if (!cancelled) setStatus('未能加载设置，请刷新重试'); });
+    return () => {
+      cancelled = true;
+      clearTimeout(statusTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
+      const key = event.key.toLowerCase();
+      const action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
+        : !event.metaKey && key === 'y' ? 'redo' : null;
+      if (!action) return;
+      event.preventDefault();
+      editor.current?.[action]();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   useEffect(() => {
@@ -73,26 +119,19 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('click', handleDocClick);
   }, [tonePickerRuleId]);
 
-  const flashStatus = (msg: string) => {
-    setStatus(msg);
-    window.setTimeout(() => setStatus(''), 2400);
-  };
-
-  const save = async (next: Settings) => {
-    setSettings(next);
-    applyTheme(next.theme);
-    await sendMessage({ type: 'UPDATE_SETTINGS', settings: next });
-    flashStatus('已保存设置');
+  const changeSettings = (next: Settings, group?: string) => {
+    editor.current?.update(next, group);
   };
 
   // ==================== Tag Rule Helpers ====================
 
   const updateRule = (id: string, patch: Partial<TagRule>) => {
     if (!settings) return;
-    setSettings({
+    changeSettings({
       ...settings,
       tagRules: settings.tagRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-    });
+    }, ['name', 'urlPattern', 'domSelector', 'domTextPattern'].includes(Object.keys(patch)[0])
+      ? `tag:${id}:${Object.keys(patch)[0]}` : undefined);
   };
 
   const addRule = () => {
@@ -101,17 +140,17 @@ export const App: React.FC = () => {
       id: `rule_${Date.now().toString(36)}`,
       name: '新标签',
       tone: 'medium',
-      enabled: true,
+      enabled: false,
       urlPattern: '',
       domSelector: '',
       domTextPattern: '',
     };
-    setSettings({ ...settings, tagRules: [...settings.tagRules, newRule] });
+    changeSettings({ ...settings, tagRules: [...settings.tagRules, newRule] });
   };
 
   const deleteRule = (id: string) => {
     if (!settings) return;
-    setSettings({
+    changeSettings({
       ...settings,
       tagRules: settings.tagRules.filter((r) => r.id !== id),
       smartGroupRules: settings.smartGroupRules.map((sg) => ({
@@ -128,7 +167,7 @@ export const App: React.FC = () => {
     const next = [...settings.tagRules];
     const [moved] = next.splice(index, 1);
     next.splice(targetIdx, 0, moved);
-    setSettings({ ...settings, tagRules: next });
+    changeSettings({ ...settings, tagRules: next });
   };
 
   const reorderRule = (sourceId: string, targetId: string, position: 'before' | 'after') => {
@@ -140,7 +179,7 @@ export const App: React.FC = () => {
     const toIdx = list.findIndex((r) => r.id === targetId);
     if (toIdx === -1) return;
     list.splice(position === 'before' ? toIdx : toIdx + 1, 0, moved);
-    setSettings({ ...settings, tagRules: list });
+    changeSettings({ ...settings, tagRules: list });
   };
 
   const toggleRuleExpanded = (id: string) => {
@@ -156,15 +195,15 @@ export const App: React.FC = () => {
 
   const updateSmartGroup = (id: string, patch: Partial<SmartGroupRule>) => {
     if (!settings) return;
-    setSettings({
+    changeSettings({
       ...settings,
       smartGroupRules: settings.smartGroupRules.map((g) => (g.id === id ? { ...g, ...patch } : g)),
-    });
+    }, 'name' in patch ? `group:${id}:name` : undefined);
   };
 
   const toggleSmartGroupTag = (groupId: string, tagRuleId: string) => {
     if (!settings) return;
-    setSettings({
+    changeSettings({
       ...settings,
       smartGroupRules: settings.smartGroupRules.map((g) => {
         if (g.id !== groupId) return g;
@@ -187,7 +226,7 @@ export const App: React.FC = () => {
       enabled: true,
       tagRuleIds: [],
     };
-    setSettings({
+    changeSettings({
       ...settings,
       smartGroupRules: [...settings.smartGroupRules, newGroup],
     });
@@ -195,7 +234,7 @@ export const App: React.FC = () => {
 
   const deleteSmartGroup = (id: string) => {
     if (!settings) return;
-    setSettings({
+    changeSettings({
       ...settings,
       smartGroupRules: settings.smartGroupRules.filter((g) => g.id !== id),
     });
@@ -204,6 +243,7 @@ export const App: React.FC = () => {
   // ==================== Export / Import ====================
 
   const handleExport = async () => {
+    await editor.current?.flush();
     const res = await sendMessage<{ ok: boolean; data: unknown }>({ type: 'EXPORT_STATE' });
     if (!res?.ok) return;
     const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
@@ -222,10 +262,11 @@ export const App: React.FC = () => {
     try {
       const text = await file.text();
       const payload = JSON.parse(text);
+      await editor.current?.flush();
       const res = await sendMessage<{ ok: boolean }>({ type: 'IMPORT_STATE', payload });
       if (res?.ok) {
         const fresh = await fetchAppState();
-        setSettings(fresh.settings);
+        editor.current?.replace(fresh.settings);
         flashStatus('备份导入成功');
       } else {
         flashStatus('备份文件格式无效');
@@ -254,21 +295,39 @@ export const App: React.FC = () => {
     }
   };
 
-  if (!settings) return null;
+  if (!settings) return <div className="opt-shell" role="status">{status || '正在加载设置…'}</div>;
 
   return (
-    <div className="opt-shell">
+    <div className="opt-shell" onBlurCapture={() => editor.current?.breakGroup()}>
       <div className="opt-container">
         <header className="opt-header">
           <div>
             <h1 className="opt-title">TabSpace 设置</h1>
             <p className="opt-subtitle">自动标签、智能分组、重复链接拦截与本地备份</p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            {status && <span className="opt-status">{status}</span>}
-            <button className="btn-primary" onClick={() => save(settings)}>
-              <Save size={14} />
-              保存更改
+          <div className="opt-history">
+            <span className="opt-status" role="status" aria-live="polite">{status || '修改即时生效'}</span>
+            <button
+              type="button"
+              className="btn-secondary"
+              aria-label="撤销设置修改"
+              title={`撤销设置修改（${undoShortcut}）`}
+              disabled={!editor.current?.canUndo}
+              onClick={() => editor.current?.undo()}
+            >
+              <Undo2 size={14} />
+              撤销 <kbd>{undoShortcut}</kbd>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              aria-label="重做设置修改"
+              title={`重做设置修改（${redoShortcut}）`}
+              disabled={!editor.current?.canRedo}
+              onClick={() => editor.current?.redo()}
+            >
+              <Redo2 size={14} />
+              重做 <kbd>{redoShortcut}</kbd>
             </button>
           </div>
         </header>
@@ -293,7 +352,7 @@ export const App: React.FC = () => {
                   <button
                     key={id}
                     className={`theme-seg-btn ${(settings.theme ?? 'system') === id ? 'active' : ''}`}
-                    onClick={() => save({ ...settings, theme: id })}
+                    onClick={() => changeSettings({ ...settings, theme: id })}
                   >
                     <Icon size={13} />
                     <span>{label}</span>
@@ -336,7 +395,7 @@ export const App: React.FC = () => {
               <button
                 className={`apple-switch ${settings.autoHideSidePanelOnFullscreen ? 'on' : ''}`}
                 onClick={() =>
-                  save({
+                  changeSettings({
                     ...settings,
                     autoHideSidePanelOnFullscreen: !settings.autoHideSidePanelOnFullscreen,
                   })
@@ -356,7 +415,9 @@ export const App: React.FC = () => {
                 example="越精细的规则（如 ones-缺陷）应排在越通用规则（如 ONES）上方"
               />
             </div>
-            <span className="opt-section-hint">按顺序优先匹配 · 拖动调整优先级</span>
+            <span className="opt-section-hint">
+              已启用 {settings.tagRules.filter((rule) => rule.enabled).length} / {settings.tagRules.length} 条 · 关闭的规则不参与匹配
+            </span>
           </div>
 
           <div className="opt-card opt-card-visible" data-ws-color="blue">
@@ -374,6 +435,7 @@ export const App: React.FC = () => {
                   example="例如：figma\\.com/(design|file)"
                 />
               </span>
+              <span className="rule-col-enabled">启用</span>
               <span className="rule-col-actions">操作</span>
             </div>
 
@@ -521,6 +583,19 @@ export const App: React.FC = () => {
                       onChange={(e) => updateRule(rule.id, { urlPattern: e.target.value })}
                     />
 
+                    <div className="rule-enabled-cell">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rule.enabled}
+                        aria-label={`${rule.name || '新标签'}规则`}
+                        className={`apple-switch apple-switch-sm ${rule.enabled ? 'on' : ''}`}
+                        title={rule.enabled ? '关闭规则' : '启用规则'}
+                        onClick={() => updateRule(rule.id, { enabled: !rule.enabled })}
+                      />
+                      <span>{rule.enabled ? '已启用' : '已关闭'}</span>
+                    </div>
+
                     {/* Row Actions */}
                     <div className="rule-actions-cell">
                       <button
@@ -534,12 +609,6 @@ export const App: React.FC = () => {
                         <SlidersHorizontal size={13} />
                         {hasDomConfig && <span className="rule-adv-dot" />}
                       </button>
-                      <button
-                        type="button"
-                        className={`apple-switch apple-switch-sm ${rule.enabled ? 'on' : ''}`}
-                        title={rule.enabled ? '已启用' : '已停用'}
-                        onClick={() => updateRule(rule.id, { enabled: !rule.enabled })}
-                      />
                       <button
                         type="button"
                         className="btn-danger-icon"
@@ -592,6 +661,9 @@ export const App: React.FC = () => {
               );
             })}
 
+            <p className="rule-preset-hint">
+              新增预设和 ONES 规则默认关闭，按需开启后即时生效。标签开关与智能分组分别设置。
+            </p>
             <div className="opt-toolbar">
               <button className="btn-secondary" onClick={addRule}>
                 <Plus size={14} />
@@ -599,7 +671,7 @@ export const App: React.FC = () => {
               </button>
               <button
                 className="btn-secondary"
-                onClick={() => save({ ...settings, tagRules: DEFAULT_TAG_RULES })}
+                onClick={() => changeSettings({ ...settings, tagRules: DEFAULT_TAG_RULES.map((rule) => ({ ...rule })) })}
               >
                 <RotateCcw size={13} />
                 恢复默认标签
@@ -690,7 +762,7 @@ export const App: React.FC = () => {
               <button
                 className="btn-secondary"
                 onClick={() =>
-                  save({ ...settings, smartGroupRules: DEFAULT_SMART_GROUP_RULES })
+                  changeSettings({ ...settings, smartGroupRules: DEFAULT_SMART_GROUP_RULES })
                 }
               >
                 <RotateCcw size={13} />
@@ -716,7 +788,7 @@ export const App: React.FC = () => {
               </div>
               <button
                 className={`apple-switch ${settings.dedupEnabled ? 'on' : ''}`}
-                onClick={() => save({ ...settings, dedupEnabled: !settings.dedupEnabled })}
+                onClick={() => changeSettings({ ...settings, dedupEnabled: !settings.dedupEnabled })}
               />
             </div>
 
@@ -736,7 +808,7 @@ export const App: React.FC = () => {
               <button
                 className={`apple-switch ${settings.dedupNormalizeUrl ? 'on' : ''}`}
                 onClick={() =>
-                  save({ ...settings, dedupNormalizeUrl: !settings.dedupNormalizeUrl })
+                  changeSettings({ ...settings, dedupNormalizeUrl: !settings.dedupNormalizeUrl })
                 }
               />
             </div>
@@ -755,17 +827,17 @@ export const App: React.FC = () => {
                   title="提前提醒分钟数"
                   value={settings.todoReminderLeadMinutes}
                   onChange={(e) =>
-                    setSettings({
+                    changeSettings({
                       ...settings,
                       todoReminderLeadMinutes: Math.max(1, Number(e.target.value) || 15),
-                    })
+                    }, 'reminder-minutes')
                   }
                 />
                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>分钟前</span>
                 <button
                   className={`apple-switch ${settings.todoReminderEnabled ? 'on' : ''}`}
                   onClick={() =>
-                    save({ ...settings, todoReminderEnabled: !settings.todoReminderEnabled })
+                    changeSettings({ ...settings, todoReminderEnabled: !settings.todoReminderEnabled })
                   }
                 />
               </div>

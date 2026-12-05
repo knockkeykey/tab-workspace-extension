@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 播放标签验收（模拟数据）</title>
+    <style>body { margin: 0; } #root { width: 420px; height: 600px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoState } from '/src/demo/demoData';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { setMockRuntime } from '/src/shared/runtime';
+      const state = createDemoState();
+      const sample = Object.values(state.tabs)[0];
+      state.windows = [
+        { windowId: 1, order: 0 }, { windowId: 2, order: 1 },
+      ];
+      state.workspaces = [];
+      state.widgets = [];
+      state.panelOrder = [];
+      state.tabs = Object.fromEntries([
+        [10, 1, '另一个窗口的长标题视频 · 浏览器扩展使用教程与工作区整理演示'],
+        [20, 2, '当前窗口的视频'],
+        [30, 2, '静音播放的音乐'],
+      ].map(([tabId, windowId, title], order) => [tabId, {
+        ...sample, tabId, windowId, title, order, parentTabId: null, workspaceId: null,
+        audible: false, muted: tabId === 30, active: tabId === 20,
+        autoTag: null, manualTag: null, favIconUrl: undefined,
+        url: `https://example.test/${tabId}`,
+      }]));
+      window.chrome = { windows: { getCurrent: async () => ({ id: 2, incognito: false }) } };
+      const controller = createDemoRuntime(state);
+      const messages = [];
+      window.playingReview = {
+        controller,
+        messages,
+        failActivation: false,
+        setPlaying(ids) {
+          const next = controller.getState();
+          Object.values(next.tabs).forEach(tab => { tab.audible = ids.includes(tab.tabId); });
+          controller.resetState(next);
+        },
+        remove(tabId) {
+          const next = controller.getState();
+          delete next.tabs[tabId];
+          controller.resetState(next);
+        },
+      };
+      setMockRuntime({ ...controller.bridge, sendMessage: async message => {
+        messages.push(message);
+        if (message.type === 'ACTIVATE_TAB' && window.playingReview.failActivation) return { ok: false };
+        return controller.bridge.sendMessage(message);
+      } });
+      createRoot(document.getElementById('root')).render(React.createElement(App));
+    </script>
+  </body>
+</html>
