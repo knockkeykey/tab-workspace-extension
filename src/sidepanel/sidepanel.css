@@ -433,6 +433,26 @@
   padding: 2px 6px 8px 10px;
 }
 
+.ws-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ws-recovery button {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: var(--ws-accent);
+  background: transparent;
+  cursor: pointer;
+}
+
 .ws-empty {
   padding: 14px 10px;
   text-align: center;

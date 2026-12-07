@@ -1,0 +1,55 @@
+import type { AppState, TabNode } from './types';
+
+/** Reconnect saved layout metadata to this browser session's tab IDs. */
+export function restoreWorkspaceTabs(
+  state: AppState, liveTabs: chrome.tabs.Tab[], sameBrowserSession = false
+): Map<number, TabNode> {
+  const restored = new Map<number, TabNode>();
+  const claimed = new Set<number>();
+  let nextTemporaryId = Math.min(0, ...state.workspaces.flatMap(ws =>
+    (ws.recoveryTabs ?? []).map(tab => tab.tabId))) - 1;
+
+  for (const ws of state.workspaces) {
+    const saved = [...(ws.recoveryTabs ?? []), ...Object.values(state.tabs)
+      .filter(tab => tab.workspaceId === ws.id)];
+    if (!saved.length) continue;
+    const candidates = liveTabs.filter(tab => tab.id !== undefined && !claimed.has(tab.id) &&
+      tab.windowId === ws.windowId && ((ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) ||
+        tab.groupId === undefined || tab.groupId === -1))
+      .sort((a, b) => a.index - b.index || a.id! - b.id!);
+
+    // Temporary negative IDs prevent reused/swapped browser IDs from rewriting
+    // another saved tab's slot, including during incremental session restoration.
+    const temporaryIds = new Map(saved.map(tab => [tab.tabId, nextTemporaryId--]));
+    const matches = new Map<number, chrome.tabs.Tab>();
+    const used = new Set<number>();
+    const sameUrl = (tab: chrome.tabs.Tab, previous: TabNode) =>
+      Boolean(previous.url) && (tab.url || tab.pendingUrl) === previous.url;
+    // Reserve unchanged IDs before matching duplicate URLs by browser order.
+    for (const previous of saved) {
+      const match = candidates.find(tab => !used.has(tab.id!) && tab.id === previous.tabId &&
+        tab.windowId === previous.windowId && (sameBrowserSession || sameUrl(tab, previous)));
+      if (match) { matches.set(previous.tabId, match); used.add(match.id!); }
+    }
+    for (const previous of [...saved].sort((a, b) => a.order - b.order || a.tabId - b.tabId)) {
+      if (matches.has(previous.tabId)) continue;
+      const match = candidates.find(tab => !used.has(tab.id!) && sameUrl(tab, previous));
+      if (match) { matches.set(previous.tabId, match); used.add(match.id!); }
+    }
+    const remapId = (id: number) => matches.get(id)?.id ?? temporaryIds.get(id) ?? id;
+    ws.rootOrder = ws.rootOrder.map(entry => entry.kind === 'tab'
+      ? { kind: 'tab', tabId: remapId(entry.tabId) } : entry);
+    ws.recoveryTabs = [];
+    for (const previous of saved) {
+      const node = { ...previous, tabId: remapId(previous.tabId),
+        parentTabId: previous.parentTabId === null ? null : remapId(previous.parentTabId),
+        createdFrom: previous.createdFrom
+          ? { ...previous.createdFrom, tabId: remapId(previous.createdFrom.tabId) } : undefined };
+      const match = matches.get(previous.tabId);
+      if (match) { restored.set(match.id!, node); claimed.add(match.id!); }
+      else ws.recoveryTabs.push(node);
+    }
+    if (!ws.recoveryTabs.length) delete ws.recoveryTabs;
+  }
+  return restored;
+}

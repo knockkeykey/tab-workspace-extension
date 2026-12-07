@@ -99,6 +99,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(workspace.name);
   const [dragOverCard, setDragOverCard] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -452,6 +453,24 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
           <div className="ws-body">
             {currentActiveTab === 'tree' ? (
               <>
+                {(workspace.recoveryTabs?.length || (workspace.chromeGroupId === null && tabs.length > 0)) ? (
+                  <div className="ws-recovery" role="status">
+                    <span>{workspace.recoveryTabs?.length
+                      ? `已保存 ${workspace.recoveryTabs.length} 个标签页，等待恢复`
+                      : '标签页已保留，等待恢复分组'}</span>
+                    <button disabled={recoveryBusy} onClick={async () => {
+                      setRecoveryBusy(true);
+                      try {
+                        const result = await sendMessage<{ ok: boolean; error?: string }>({
+                          type: 'RECOVER_WORKSPACE_TABS', workspaceId: workspace.id,
+                        });
+                        if (!result.ok) onShowToast(result.error || '恢复未完成，请重试');
+                      } catch {
+                        onShowToast('恢复未完成，已保存的标签页仍然保留');
+                      } finally { setRecoveryBusy(false); }
+                    }}>{recoveryBusy ? '恢复中…' : '立即恢复'}</button>
+                  </div>
+                ) : null}
                 <TabTree
                   rows={rows}
                   workspaceId={workspace.id}

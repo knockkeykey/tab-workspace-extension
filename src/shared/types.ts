@@ -123,6 +123,8 @@ export interface Workspace {
   todos: TodoItem[];
   dividers: WorkspaceDivider[];
   rootOrder: WorkspaceRootEntry[];
+  // Tabs awaiting browser session restoration; kept out of the live tab list.
+  recoveryTabs?: TabNode[];
   createdAt: number;
   updatedAt: number;
 }
@@ -231,6 +233,7 @@ export interface ToastMessage {
 
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
+  | { type: 'RECOVER_WORKSPACE_TABS'; workspaceId?: string }
   | { type: 'UNDO' | 'REDO' }
   | { type: 'CREATE_WORKSPACE_WITH_TAB'; tabId: number; windowId?: number }
   | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId; windowId?: number }
