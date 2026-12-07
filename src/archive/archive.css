@@ -119,11 +119,15 @@
   font-weight: 500;
   background: var(--ws-accent);
   color: #ffffff;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-instant) var(--ease-standard);
 }
 
 .btn-apple:hover {
   opacity: 0.9;
+}
+
+.btn-apple:active {
+  transform: scale(0.96);
 }
 
 .btn-apple-ghost {
@@ -135,13 +139,19 @@
   font-size: 12.5px;
   color: var(--text-secondary);
   background: var(--bg-surface-hover);
+  transition: color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-instant) var(--ease-standard);
 }
 
 .btn-apple-ghost:hover {
   color: var(--danger-system);
 }
 
+.btn-apple-ghost:active {
+  transform: scale(0.96);
+}
+
 .arc-segmented {
+  position: relative;
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
   width: 220px;
@@ -150,18 +160,37 @@
   background: var(--bg-segmented);
 }
 
+.arc-segmented::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 7px;
+  background: var(--bg-segmented-active);
+  box-shadow: var(--shadow-segmented);
+  transition: transform var(--motion-normal) var(--ease-out);
+  pointer-events: none;
+}
+
+.arc-segmented[data-active="todos"]::before {
+  transform: translateX(100%);
+}
+
 .arc-seg-btn {
+  position: relative;
+  z-index: 1;
   height: 26px;
   border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-out);
 }
 
 .arc-seg-btn.active {
-  background: var(--bg-segmented-active);
   color: var(--text-primary);
-  box-shadow: var(--shadow-segmented);
 }
 
 .arc-tree-children {
@@ -179,6 +208,7 @@
   border-radius: 8px;
   text-decoration: none;
   color: var(--text-primary);
+  transition: background var(--motion-fast) var(--ease-out);
 }
 
 .arc-link-row:hover {

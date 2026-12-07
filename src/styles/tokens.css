@@ -28,6 +28,18 @@
   --radius-row: 8px;
   --radius-pill: 999px;
 
+  /* Motion Tokens (Comprehension-first Apple HIG) */
+  --motion-instant: 90ms;
+  --motion-fast: 140ms;
+  --motion-normal: 200ms;
+  --motion-spatial: 240ms;
+  --motion-highlight: 560ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+
   /* Theme-dependent alpha weights for workspace colors */
   --ws-border-alpha: 0.36;
   --ws-tint-alpha: 0.04;
@@ -280,4 +292,118 @@ button {
 
 .locate-pulse {
   animation: applePulse 1.1s ease-out 2;
+}
+
+/* Soft causal arrival highlight (distinct from explicit locate-pulse) */
+@keyframes causalArrivalFlash {
+  0% {
+    background-color: rgba(var(--ws-rgb, 0, 122, 255), 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.causal-arrival-flash {
+  animation: causalArrivalFlash var(--motion-highlight) var(--ease-out) 1;
+}
+
+/* Subtle workspace absorb feedback when a tab lands via drop or smart organize */
+@keyframes workspaceAbsorbPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(var(--ws-rgb, 0, 122, 255), 0.34), var(--shadow-sm);
+  }
+  45% {
+    box-shadow: 0 0 0 3px rgba(var(--ws-rgb, 0, 122, 255), 0.18), var(--shadow-sm);
+  }
+  100% {
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+.workspace-absorb-pulse {
+  animation: workspaceAbsorbPulse 420ms var(--ease-out) 1;
+}
+
+/* Segmented view content directional entrance */
+@keyframes viewPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-panel-enter {
+  animation: viewPanelEnter var(--motion-fast) var(--ease-out);
+}
+
+/* Smooth GPU-friendly collapsible panel (keeps overflow visible once fully open) */
+.collapsible-panel {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--motion-normal) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-standard);
+}
+
+.collapsible-panel[data-state="closed"],
+.collapsible-panel[data-state="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.collapsible-panel[data-state="closed"] {
+  pointer-events: none;
+}
+
+.collapsible-panel-inner {
+  min-height: 0;
+  overflow: visible;
+}
+
+.collapsible-panel[data-state="closed"] > .collapsible-panel-inner,
+.collapsible-panel[data-state="closing"] > .collapsible-panel-inner,
+.collapsible-panel[data-state="opening"] > .collapsible-panel-inner {
+  overflow: hidden;
+}
+
+/* Rotating disclosure chevron */
+.disclosure-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--motion-normal) var(--ease-out);
+}
+
+.disclosure-chevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-instant: 0.01ms;
+    --motion-fast: 0.01ms;
+    --motion-normal: 0.01ms;
+    --motion-spatial: 0.01ms;
+    --motion-highlight: 220ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+
+  .collapsible-panel,
+  .disclosure-chevron,
+  .view-panel-enter,
+  .workspace-absorb-pulse {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

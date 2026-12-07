@@ -83,7 +83,7 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
         </div>
       </div>
 
-      <div className="arc-segmented">
+      <div className="arc-segmented" data-active={tab}>
         <button
           className={`arc-seg-btn ${tab === 'tree' ? 'active' : ''}`}
           onClick={() => setTab('tree')}
@@ -98,33 +98,35 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
         </button>
       </div>
 
-      {tab === 'tree' ? (
-        tree.length > 0 ? (
-          <div>{tree.map(renderBranch)}</div>
+      <div key={tab} className="view-panel-enter">
+        {tab === 'tree' ? (
+          tree.length > 0 ? (
+            <div>{tree.map(renderBranch)}</div>
+          ) : (
+            <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的链接</div>
+          )
+        ) : archive.todos.length > 0 ? (
+          <div>
+            {archive.todos.map((td) => (
+              <div className={`arc-todo-row ${td.completed ? 'done' : ''}`} key={td.id}>
+                {td.completed ? (
+                  <CheckCircle2 size={15} style={{ color: 'var(--ws-accent)' }} />
+                ) : (
+                  <Circle size={15} style={{ color: 'var(--text-tertiary)' }} />
+                )}
+                <span>{td.title}</span>
+                {td.dueAt && (
+                  <span style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                    {formatDate(td.dueAt)}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
         ) : (
-          <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的链接</div>
-        )
-      ) : archive.todos.length > 0 ? (
-        <div>
-          {archive.todos.map((td) => (
-            <div className={`arc-todo-row ${td.completed ? 'done' : ''}`} key={td.id}>
-              {td.completed ? (
-                <CheckCircle2 size={15} style={{ color: 'var(--ws-accent)' }} />
-              ) : (
-                <Circle size={15} style={{ color: 'var(--text-tertiary)' }} />
-              )}
-              <span>{td.title}</span>
-              {td.dueAt && (
-                <span style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                  {formatDate(td.dueAt)}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的待办</div>
-      )}
+          <div style={{ color: 'var(--text-tertiary)', padding: '8px 4px' }}>无保存的待办</div>
+        )}
+      </div>
     </article>
   );
 };

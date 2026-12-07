@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowRightLeft,
-  ChevronDown,
   ChevronRight,
   LayoutGrid,
   MoreHorizontal,
@@ -13,6 +12,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { WORKSPACE_COLORS } from '../../shared/colors';
+import { Collapsible } from '../../shared/Collapsible';
+import { usePresence } from '../../shared/motion';
 import { sendMessage } from '../../shared/runtime';
 import { buildWorkspaceRootRows } from '../../shared/tree';
 import type { PanelItemRef, TabNode, Workspace } from '../../shared/types';
@@ -31,6 +32,9 @@ interface WorkspaceCardProps {
   showTabWindowBadges?: boolean;
   locatedTabId: number | null;
   locatedWorkspaceId: string | null;
+  isAbsorbing?: boolean;
+  motionEnabled?: boolean;
+  onAbsorbWorkspace?: (workspaceId: string) => void;
   draggedTabId: number | null;
   draggedDivider: { workspaceId: string; dividerId: string } | null;
   draggedPanelItem: PanelItemRef | null;
@@ -68,6 +72,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   showTabWindowBadges = false,
   locatedTabId,
   locatedWorkspaceId,
+  isAbsorbing = false,
+  motionEnabled = true,
+  onAbsorbWorkspace,
   draggedTabId,
   draggedDivider,
   draggedPanelItem,
@@ -92,6 +99,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDissolve, setConfirmDissolve] = useState(false);
+  const menuPresence = usePresence(menuOpen || forceMenuOpen, 120);
+  const dissolvePresence = usePresence(confirmDissolve, 130);
   const [dissolveCloseTabs, setDissolveCloseTabs] = useState(true);
   const [dissolveBusy, setDissolveBusy] = useState(false);
   const [dissolveError, setDissolveError] = useState<string | null>(null);
@@ -152,6 +161,15 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   };
   const isCollapsed = forceExpanded ? false : workspace.collapsed;
   const currentActiveTab = forceActiveTab ?? workspace.activeTab;
+  const prevActiveTabRef = useRef(currentActiveTab);
+  const [animateViewSwitch, setAnimateViewSwitch] = useState(false);
+
+  useEffect(() => {
+    if (prevActiveTabRef.current !== currentActiveTab) {
+      prevActiveTabRef.current = currentActiveTab;
+      setAnimateViewSwitch(true);
+    }
+  }, [currentActiveTab]);
   const countLabel =
     totalTabCount !== undefined && totalTabCount !== tabs.length
       ? `${tabs.length}/${totalTabCount}`
@@ -178,6 +196,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   return (
     <section
       id={`ws-card-${workspace.id}`}
+      data-flip-key={`ws:${workspace.id}`}
       className={[
         'ws-card',
         dragOverCard ? 'drag-over-card' : '',
@@ -185,6 +204,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         panelDropPosition === 'before' ? 'ws-drop-before' : '',
         panelDropPosition === 'after' ? 'ws-drop-after' : '',
         locatedWorkspaceId === workspace.id ? 'locate-pulse' : '',
+        isAbsorbing ? 'workspace-absorb-pulse' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -240,6 +260,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             targetWorkspaceId: workspace.id,
             targetParentTabId: null,
           });
+          onAbsorbWorkspace?.(workspace.id);
         }
         onDragEndTab();
       }}
@@ -277,7 +298,9 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
               })
             }
           >
-            {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            <span className="disclosure-chevron" data-open={String(!isCollapsed)}>
+              <ChevronRight size={14} />
+            </span>
           </button>
           <span className="ws-icon" aria-hidden="true">
             <LayoutGrid size={14} />
@@ -337,8 +360,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             <MoreHorizontal size={14} />
           </button>
 
-          {(menuOpen || forceMenuOpen) && (
-            <div className="popover-menu">
+          {menuPresence.mounted && (
+            <div className="popover-menu" data-presence={menuPresence.state}>
               <div className="color-dots-row">
                 {WORKSPACE_COLORS.map((c) => (
                   <button
@@ -417,40 +440,40 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         </div>
       </div>
 
-      {!isCollapsed && (
-        <>
-          <div className="ws-segmented-wrap">
-            <div className="ws-segmented">
-              <button
-                className={`ws-seg-btn ${currentActiveTab === 'tree' ? 'active' : ''}`}
-                onClick={() =>
-                  sendMessage({
-                    type: 'UPDATE_WORKSPACE',
-                    workspaceId: workspace.id,
-                    patch: { activeTab: 'tree' },
-                  })
-                }
-              >
-                <span>链接树</span>
-                <span className="ws-seg-badge">{countLabel}</span>
-              </button>
-              <button
-                className={`ws-seg-btn ${currentActiveTab === 'todos' ? 'active' : ''}`}
-                onClick={() =>
-                  sendMessage({
-                    type: 'UPDATE_WORKSPACE',
-                    workspaceId: workspace.id,
-                    patch: { activeTab: 'todos' },
-                  })
-                }
-              >
-                <span>待办</span>
-                {pendingTodos > 0 && <span className="ws-seg-badge">{pendingTodos}</span>}
-              </button>
-            </div>
+      <Collapsible open={!isCollapsed}>
+        <div className="ws-segmented-wrap">
+          <div className="ws-segmented" data-active={currentActiveTab}>
+            <button
+              className={`ws-seg-btn ${currentActiveTab === 'tree' ? 'active' : ''}`}
+              onClick={() =>
+                sendMessage({
+                  type: 'UPDATE_WORKSPACE',
+                  workspaceId: workspace.id,
+                  patch: { activeTab: 'tree' },
+                })
+              }
+            >
+              <span>链接树</span>
+              <span className="ws-seg-badge">{countLabel}</span>
+            </button>
+            <button
+              className={`ws-seg-btn ${currentActiveTab === 'todos' ? 'active' : ''}`}
+              onClick={() =>
+                sendMessage({
+                  type: 'UPDATE_WORKSPACE',
+                  workspaceId: workspace.id,
+                  patch: { activeTab: 'todos' },
+                })
+              }
+            >
+              <span>待办</span>
+              {pendingTodos > 0 && <span className="ws-seg-badge">{pendingTodos}</span>}
+            </button>
           </div>
+        </div>
 
-          <div className="ws-body">
+        <div className="ws-body">
+          <div key={currentActiveTab} className={animateViewSwitch ? 'view-panel-enter' : undefined}>
             {currentActiveTab === 'tree' ? (
               <>
                 {(workspace.recoveryTabs?.length || (workspace.chromeGroupId === null && tabs.length > 0)) ? (
@@ -481,6 +504,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   draggedTabId={draggedTabId}
                   draggedDivider={draggedDivider}
                   forceExpanded={forceExpanded}
+                  motionEnabled={motionEnabled}
                   inlineActionsTabId={inlineActionsTabId}
                   onDragStartTab={onDragStartTab}
                   onDragEndTab={onDragEndTab}
@@ -498,12 +522,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
               />
             )}
           </div>
-        </>
-      )}
+        </div>
+      </Collapsible>
 
-      {confirmDissolve && (
+      {dissolvePresence.mounted && (
         <div
           className="confirm-overlay"
+          data-presence={dissolvePresence.state}
           onClick={() => { if (!dissolveLock.current) setConfirmDissolve(false); }}
         >
           <div

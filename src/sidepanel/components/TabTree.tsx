@@ -1,6 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
   ChevronRight,
   Copy,
   CornerDownRight,
@@ -49,6 +48,7 @@ interface TabTreeProps {
   draggedTabId: number | null;
   draggedDivider?: { workspaceId: string; dividerId: string } | null;
   forceExpanded?: boolean;
+  motionEnabled?: boolean;
   inlineActionsTabId?: number;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
@@ -88,6 +88,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
   draggedTabId,
   draggedDivider = null,
   forceExpanded = false,
+  motionEnabled = true,
   inlineActionsTabId,
   onDragStartTab,
   onDragEndTab,
@@ -191,7 +192,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     };
   }, [items, rows, forceExpanded, indentStep]);
 
-  useTreeRemovalMotion(treeRef, effectiveRows, forceExpanded, indentStep);
+  useTreeRemovalMotion(treeRef, effectiveRows, forceExpanded, indentStep, motionEnabled);
 
   const activeOrigins = new Set(originGroups.filter(group =>
     group.sourceId === relatedTabId || group.targetIds.includes(relatedTabId ?? -1)
@@ -689,7 +690,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 sendMessage({ type: 'TOGGLE_TAB_COLLAPSE', tabId: node.tabId });
               }}
             >
-              {node.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              <span className="disclosure-chevron" data-open={String(forceExpanded || !node.collapsed)}>
+                <ChevronRight size={13} />
+              </span>
             </button>
           ) : (
             <span className="tab-chevron-spacer" title={details} />

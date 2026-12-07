@@ -27,8 +27,10 @@ export const TabPopover: React.FC<{
       }
       popup.style.left = `${Math.max(8, Math.min(rect.right - popup.offsetWidth, window.innerWidth - popup.offsetWidth - 8))}px`;
       const below = rect.bottom + 4;
+      const fitsBelow = below + popup.offsetHeight <= window.innerHeight - 8;
+      popup.dataset.placement = fitsBelow ? 'bottom' : 'top';
       popup.style.top = `${Math.max(8, Math.min(
-        below + popup.offsetHeight <= window.innerHeight - 8 ? below : rect.top - popup.offsetHeight - 4,
+        fitsBelow ? below : rect.top - popup.offsetHeight - 4,
         window.innerHeight - popup.offsetHeight - 8
       ))}px`;
     };

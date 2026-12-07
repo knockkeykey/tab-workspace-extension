@@ -215,7 +215,7 @@
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), visibility var(--motion-fast) var(--ease-out);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -246,7 +246,7 @@
   height: 24px;
   border-radius: 999px;
   background: var(--bg-segmented);
-  transition: background 0.18s ease;
+  transition: background var(--motion-normal) var(--ease-out);
   flex-shrink: 0;
 }
 
@@ -264,7 +264,7 @@
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  transition: transform 0.18s ease;
+  transition: transform var(--motion-normal) var(--ease-spring);
 }
 
 .apple-switch.on::after {
@@ -782,7 +782,7 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
 }
 
 .theme-seg-btn.active {

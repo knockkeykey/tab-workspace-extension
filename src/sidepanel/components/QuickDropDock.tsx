@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FolderInput, Inbox, Plus } from 'lucide-react';
+import { usePresence } from '../../shared/motion';
 import type { TabNode, Workspace } from '../../shared/types';
 
 type HoveredTarget =
@@ -28,6 +29,9 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
   onDragCleanup,
 }) => {
   const [hovered, setHovered] = useState<HoveredTarget>(null);
+  const lastTabRef = useRef<TabNode | null>(draggedTab);
+  if (draggedTab) lastTabRef.current = draggedTab;
+  const { mounted, state: presenceState } = usePresence(Boolean(draggedTab), 140);
 
   useEffect(() => {
     if (!draggedTab) {
@@ -35,11 +39,12 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
     }
   }, [draggedTab]);
 
-  if (!draggedTab) return null;
+  const activeTab = draggedTab ?? lastTabRef.current;
+  if (!mounted || !activeTab) return null;
 
   const resolveSourceTabId = (e: React.DragEvent): number => {
     const raw = e.dataTransfer.getData('text/plain');
-    return Number(raw) || draggedTab.tabId;
+    return Number(raw) || activeTab.tabId;
   };
 
   const handleChipDragLeave = (
@@ -62,11 +67,12 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
     headerText = '松手新建工作区并移入';
   }
 
-  const showUngroupedTarget = draggedTab.workspaceId !== null;
+  const showUngroupedTarget = activeTab.workspaceId !== null;
 
   return (
     <aside
       className={`quick-drop-dock ${hovered ? 'has-hover' : ''}`}
+      data-presence={presenceState}
       data-ws-color={hovered?.kind === 'workspace' ? hovered.color : undefined}
       aria-label="快速移入工作区"
       onDragOver={(e) => {
@@ -87,7 +93,7 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
 
       <div className="quick-drop-chips">
         {workspaces.map((ws) => {
-          const isCurrent = draggedTab.workspaceId === ws.id;
+          const isCurrent = activeTab.workspaceId === ws.id;
           const isOver = hovered?.kind === 'workspace' && hovered.id === ws.id;
           const count = tabCountsByWorkspace.get(ws.id) ?? 0;
 

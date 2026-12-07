@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -11,6 +10,8 @@ import {
   Timer,
   Trash2,
 } from 'lucide-react';
+import { Collapsible } from '../../shared/Collapsible';
+import { useFlipList } from '../../shared/motion';
 import type { TodoItem } from '../../shared/types';
 
 export interface FormattedDue {
@@ -197,10 +198,22 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
     onSelectDate(normalized);
   };
 
+  const agendaListRef = useRef<HTMLDivElement>(null);
+  const unscheduledListRef = useRef<HTMLDivElement>(null);
+
   const isViewingToday =
     viewYear === today.getFullYear() &&
     viewMonth === today.getMonth() &&
     selectedKey === todayKey;
+
+  const agendaSig = selectedDayTodos.map((t) => `${t.id}:${t.completed}`).join('|');
+  const unscheduledSig = unscheduledTodos.map((t) => `${t.id}:${t.completed}`).join('|');
+  useFlipList(agendaListRef, agendaSig, { duration: 220, maxAnimatedItems: 12 });
+  useFlipList(unscheduledListRef, unscheduledSig, {
+    enabled: unscheduledExpanded,
+    duration: 220,
+    maxAnimatedItems: 12,
+  });
 
   const renderTodoRow = (todo: TodoItem, showJumpDate?: boolean) => {
     const due = todo.dueAt
@@ -208,7 +221,7 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
       : null;
 
     return (
-      <div className="todo-item" key={todo.id}>
+      <div className="todo-item" key={todo.id} data-flip-key={todo.id}>
         <button
           type="button"
           className={`todo-check ${todo.completed ? 'checked' : ''}`}
@@ -348,13 +361,15 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
               <AlertCircle size={12} />
               <span>跨日已逾期 {pastOverdueTodos.length} 项</span>
             </span>
-            {overdueExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span className="disclosure-chevron" data-open={String(overdueExpanded)}>
+              <ChevronRight size={13} />
+            </span>
           </button>
-          {overdueExpanded && (
+          <Collapsible open={overdueExpanded}>
             <div className="todo-cal-overdue-list">
               {pastOverdueTodos.map((todo) => renderTodoRow(todo, true))}
             </div>
-          )}
+          </Collapsible>
         </div>
       )}
 
@@ -372,7 +387,7 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
         {selectedDayTodos.length === 0 ? (
           <div className="todo-cal-agenda-empty">当日暂无待办</div>
         ) : (
-          <div className="todo-cal-agenda-list">
+          <div className="todo-cal-agenda-list" ref={agendaListRef}>
             {selectedDayTodos.map((todo) => renderTodoRow(todo))}
           </div>
         )}
@@ -391,13 +406,15 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
               <span>未排期</span>
               <span className="todo-cal-unscheduled-badge">{unscheduledTodos.length}</span>
             </span>
-            {unscheduledExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span className="disclosure-chevron" data-open={String(unscheduledExpanded)}>
+              <ChevronRight size={13} />
+            </span>
           </button>
-          {unscheduledExpanded && (
-            <div className="todo-cal-unscheduled-list">
+          <Collapsible open={unscheduledExpanded}>
+            <div className="todo-cal-unscheduled-list" ref={unscheduledListRef}>
               {unscheduledTodos.map((todo) => renderTodoRow(todo))}
             </div>
-          )}
+          </Collapsible>
         </div>
       )}
     </div>

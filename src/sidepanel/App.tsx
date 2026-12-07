@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeftToLine,
-  ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -20,6 +19,8 @@ import {
   Redo2,
   X,
 } from 'lucide-react';
+import { Collapsible } from '../shared/Collapsible';
+import { useFlipList, usePresence } from '../shared/motion';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
 import type { SmartOrganizeGroup } from '../shared/smartOrganize';
@@ -99,8 +100,15 @@ export const App: React.FC<SidePanelAppProps> = ({
   const [ungroupedCollapsedByWindow, setUngroupedCollapsedByWindow] = useState<Record<string, boolean>>({});
   const [locatedTabId, setLocatedTabId] = useState<number | null>(null);
   const [locatedWorkspaceId, setLocatedWorkspaceId] = useState<string | null>(null);
+  const [absorbedWorkspaceIds, setAbsorbedWorkspaceIds] = useState<Set<string>>(() => new Set());
+  const absorbTimersRef = useRef<Map<string, number>>(new Map());
+  const contentRef = useRef<HTMLElement>(null);
+  const prevScopeRef = useRef<string>('current');
   const [pendingCreatedTabId, setPendingCreatedTabId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const lastToastRef = useRef<string>('');
+  if (toast) lastToastRef.current = toast;
+  const toastPresence = usePresence(Boolean(toast), 140);
   const [smartHelpOpen, setSmartHelpOpen] = useState(false);
   const [smartBusy, setSmartBusy] = useState(false);
   const smartLock = useRef(false);
@@ -117,6 +125,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   } | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const showAddMenu = addMenuOpen || (demoMode && forceOpenAddMenu);
+  const addMenuPresence = usePresence(showAddMenu, 120);
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const locateTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -597,6 +606,29 @@ export const App: React.FC<SidePanelAppProps> = ({
 
   const currentUngroupedKey = viewedWindowId !== null ? String(viewedWindowId) : 'default';
 
+  const currentScopeKey = String(viewScope);
+  const scopeJustChanged = prevScopeRef.current !== currentScopeKey;
+  useEffect(() => {
+    prevScopeRef.current = currentScopeKey;
+  }, [currentScopeKey]);
+
+  // Anti-noise: mute FLIP & arrival flash while searching, switching window scope, or rendering static promo snapshots.
+  const motionEnabled = !isSearching && !scopeJustChanged && !staticState;
+
+  const panelFlipSignature = useMemo(() => {
+    const ids = panelItems.map((entry) =>
+      entry.kind === 'widget' ? `widget:${entry.widget.id}` : `ws:${entry.ws.id}`
+    );
+    if (scopedUngroupedTabs.length > 0) ids.push(`ungrouped:${currentUngroupedKey}`);
+    return ids.join('|');
+  }, [panelItems, scopedUngroupedTabs.length, currentUngroupedKey]);
+
+  useFlipList(contentRef, panelFlipSignature, {
+    enabled: motionEnabled,
+    maxAnimatedItems: 16,
+    duration: 230,
+  });
+
   const hasExpandedSections = useMemo(() => {
     const anyWsExpanded = visibleWorkspaces.some((ws) => !ws.collapsed);
     const ungroupedExpanded =
@@ -675,6 +707,7 @@ export const App: React.FC<SidePanelAppProps> = ({
         showToast('未发现可按规则归组的未分组标签');
         return;
       }
+      const existingWsIds = new Set((state?.workspaces ?? []).map((w) => w.id));
       const res = await sendMessage<{ ok: boolean; created?: number; stale?: boolean }>({
         type: 'SMART_ORGANIZE_UNGROUPED', windowId, plan: preview.plan,
       });
@@ -682,6 +715,14 @@ export const App: React.FC<SidePanelAppProps> = ({
         showToast('标签或规则已变化，请再次点击智能整理');
       } else if (res?.ok) {
         showToast(`已创建 ${res.created ?? 0} 个工作区并移入标签`);
+        fetchAppState()
+          .then((fresh) => {
+            const addedIds = fresh.workspaces
+              .filter((w) => !existingWsIds.has(w.id))
+              .map((w) => w.id);
+            triggerWorkspaceAbsorb(addedIds);
+          })
+          .catch(() => {});
       } else {
         showToast('整理未完成，请检查标签后重试');
       }
@@ -726,6 +767,37 @@ export const App: React.FC<SidePanelAppProps> = ({
     chrome.tabs.create({ url: chrome.runtime.getURL(path) });
   };
 
+  const triggerWorkspaceAbsorb = (ids: string[]) => {
+    if (!ids.length) return;
+    setAbsorbedWorkspaceIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    for (const id of ids) {
+      const existing = absorbTimersRef.current.get(id);
+      if (existing) window.clearTimeout(existing);
+      const timer = window.setTimeout(() => {
+        absorbTimersRef.current.delete(id);
+        setAbsorbedWorkspaceIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }, 480);
+      absorbTimersRef.current.set(id, timer);
+    }
+  };
+
+  useEffect(() => {
+    const timers = absorbTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
   const handleQuickDropToWorkspace = async (workspace: Workspace, tabId: number) => {
     const res = await sendMessage<{ ok: boolean }>({
       type: 'MOVE_TAB',
@@ -734,6 +806,7 @@ export const App: React.FC<SidePanelAppProps> = ({
       targetParentTabId: null,
     });
     if (res?.ok) {
+      triggerWorkspaceAbsorb([workspace.id]);
       showToast(`已移入「${workspace.name}」`);
     }
   };
@@ -758,6 +831,7 @@ export const App: React.FC<SidePanelAppProps> = ({
       windowId: effectiveActionWindowId,
     });
     if (!created?.ok || !created.workspace) return;
+    triggerWorkspaceAbsorb([created.workspace.id]);
     showToast(`已新建「${created.workspace.name}」并移入`);
   };
 
@@ -876,6 +950,9 @@ export const App: React.FC<SidePanelAppProps> = ({
         showTabWindowBadges={false}
         locatedTabId={locatedTabId}
         locatedWorkspaceId={locatedWorkspaceId}
+        isAbsorbing={absorbedWorkspaceIds.has(entry.ws.id)}
+        motionEnabled={motionEnabled}
+        onAbsorbWorkspace={(id) => triggerWorkspaceAbsorb([id])}
         draggedTabId={draggedTabId}
         draggedDivider={draggedDivider}
         draggedPanelItem={draggedPanelItem}
@@ -936,6 +1013,7 @@ export const App: React.FC<SidePanelAppProps> = ({
       <section
         key={`ungrouped-${winKey}`}
         id={winKey === currentUngroupedKey ? 'ungrouped-card' : `ungrouped-card-${winKey}`}
+        data-flip-key={`ungrouped:${winKey}`}
         className="ungrouped-card"
         data-ws-color="blue"
         onDragOver={(e) => {
@@ -962,11 +1040,9 @@ export const App: React.FC<SidePanelAppProps> = ({
             className="ungrouped-title"
             onClick={() => toggleUngroupedCollapsedFor(winKey)}
           >
-            {!isSearching && collapsed ? (
+            <span className="disclosure-chevron" data-open={String(isSearching || !collapsed)}>
               <ChevronRight size={14} />
-            ) : (
-              <ChevronDown size={14} />
-            )}
+            </span>
             <span>
               未分组 (
               {isSearching && tabs.length !== totalUngroupedCount
@@ -1001,7 +1077,7 @@ export const App: React.FC<SidePanelAppProps> = ({
           )}
         </div>
 
-        {(isSearching || !collapsed) && (
+        <Collapsible open={isSearching || !collapsed}>
           <div className="ws-body">
             <TabTree
               items={tree}
@@ -1012,11 +1088,12 @@ export const App: React.FC<SidePanelAppProps> = ({
               locatedTabId={locatedTabId}
               draggedTabId={draggedTabId}
               forceExpanded={isSearching}
+              motionEnabled={motionEnabled}
               onDragStartTab={startTabDrag}
               onDragEndTab={clearTabDrag}
             />
           </div>
-        )}
+        </Collapsible>
       </section>
     );
   };
@@ -1121,8 +1198,8 @@ export const App: React.FC<SidePanelAppProps> = ({
               >
                 <Plus size={16} />
               </button>
-              {showAddMenu && (
-                <div className="popover-menu sp-add-menu">
+              {addMenuPresence.mounted && (
+                <div className="popover-menu sp-add-menu" data-presence={addMenuPresence.state}>
                   <button className="popover-item" onClick={() => void handleCreateUngroupedTab()}>
                     <Plus size={13} />
                     <span>新建标签页</span>
@@ -1221,7 +1298,7 @@ export const App: React.FC<SidePanelAppProps> = ({
       </header>
 
       <div className="sp-body-row">
-        <main className="sp-content">
+        <main className="sp-content" ref={contentRef}>
         {!isSearching && state && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页
@@ -1265,7 +1342,11 @@ export const App: React.FC<SidePanelAppProps> = ({
       </div>
 
       {smartHelpOpen && <SmartOrganizeDialog onClose={() => setSmartHelpOpen(false)} />}
-      {toast && <div className="sp-toast">{toast}</div>}
+      {toastPresence.mounted && (
+        <div className="sp-toast" data-presence={toastPresence.state}>
+          {toast ?? lastToastRef.current}
+        </div>
+      )}
     </div>
   );
 };

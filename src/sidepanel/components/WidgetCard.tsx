@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MoreHorizontal, Trash2 } from 'lucide-react';
+import { usePresence } from '../../shared/motion';
 import { sendMessage } from '../../shared/runtime';
 import type { PanelItemRef, PanelWidget } from '../../shared/types';
 import { isSamePanelItem } from '../../shared/widgets';
@@ -67,6 +68,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   children,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuPresence = usePresence(menuOpen, 120);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(widget.name);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -112,6 +114,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   return (
     <section
       id={`widget-card-${widget.id}`}
+      data-flip-key={`widget:${widget.id}`}
       className={[
         'ws-card',
         'widget-card',
@@ -225,8 +228,8 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
             <MoreHorizontal size={14} />
           </button>
 
-          {menuOpen && (
-            <div className="popover-menu">
+          {menuPresence.mounted && (
+            <div className="popover-menu" data-presence={menuPresence.state}>
               <button className="popover-item is-danger" onClick={handleDelete}>
                 <Trash2 size={13} />
                 <span>移除小组件</span>
