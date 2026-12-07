@@ -11,12 +11,13 @@ const { outputFiles } = await build({
     get state() { return state; }, get history() { return history; },
     setState(next) { state = next; initPromise = Promise.resolve(); registerTrackedWindow(1, true); registerTrackedWindow(2); },
     restart() { initPromise = null; history = { undo: [], redo: [] }; },
+    settleGroups() { internalGroupingTabs.clear(); internalTabMoveDepth = 0; },
     initial: createInitialState, message: handleMessage,
   };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
 
-function setup({ sessions = true, lateClose = false } = {}) {
+function setup({ sessions = true, lateClose = false, loadingRestore = false, restoredGroupId = -1 } = {}) {
   const listeners = {};
   const events = (prefix) => Object.fromEntries([
     'onInstalled', 'onStartup', 'onMessage', 'onCreated', 'onUpdated', 'onRemoved',
@@ -115,15 +116,16 @@ function setup({ sessions = true, lateClose = false } = {}) {
     },
   };
   if (sessions) chrome.sessions = {
-    getRecentlyClosed: async () => recent.map((tab) => ({ tab: copy(tab), lastModified: 0 })),
+    getRecentlyClosed: async () => recent.map((tab) => ({ tab: { ...copy(tab), windowId: 0 }, lastModified: 0 })),
     restore: async (sessionId) => {
       const index = recent.findIndex((tab) => tab.sessionId === sessionId);
       if (index < 0) throw new Error('session expired');
       const saved = recent.splice(index, 1)[0];
-      const tab = { ...saved, id: nextId++, groupId: -1 };
+      const tab = { ...saved, id: nextId++, groupId: restoredGroupId };
       delete tab.sessionId;
       live.set(tab.id, tab);
-      await event('tabs.onCreated', tab);
+      await event('tabs.onCreated', loadingRestore ? { ...tab, url: '', status: 'loading' } : tab);
+      if (loadingRestore) await event('tabs.onUpdated', tab.id, { url: tab.url }, tab);
       calls.push(['restore', tab.id]);
       return { tab: copy(tab) };
     },
@@ -144,13 +146,166 @@ function setup({ sessions = true, lateClose = false } = {}) {
   }
   state.workspaces[0].rootOrder = [{ kind: 'tab', tabId: 1 }];
   h.setState(state);
-  return { h, live, wins, calls, sessionStorage, event, failCreation: () => { failCreate = true; }, failGrouping: () => { failGroup = true; },
+  sessionStorage.tabspace_layout_session = true;
+  return { h, live, wins, calls, sessionStorage, event, chrome, failCreation: () => { failCreate = true; }, failGrouping: () => { failGroup = true; },
     allowGrouping: () => { failGroup = false; },
     flush: async () => { for (const notify of pendingEvents.splice(0)) await notify(); } };
 }
 
 const tag = (tabId, label) => ({ type: 'SET_TAB_TAG', tabId, tag: { label, tone: 'soft' } });
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+for (const external of [false, true]) for (const loadingRestore of [false, true]) {
+  test(`native reopen after moving under an ungrouped parent cannot return to the old Chrome group (external close=${external}, loading=${loadingRestore})`, async () => {
+    const { h, live, chrome, event } = setup({ restoredGroupId: 7, loadingRestore });
+    await h.message(tag(1, '移动后保留'));
+    await h.message({ type: 'MOVE_TAB', tabId: 1, targetWorkspaceId: null, targetParentTabId: 3 });
+    assert.equal(h.state.tabs[1].workspaceId, null);
+    assert.equal(h.state.tabs[1].parentTabId, 3);
+    if (external) await chrome.tabs.remove(1);
+    else await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+    const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+    assert.equal(live.get(tab.id).groupId, -1, 'native restoration must remove the stale browser group');
+    h.settleGroups();
+    await event('tabs.onUpdated', tab.id, { groupId: 7 }, { ...live.get(tab.id), groupId: 7 });
+    assert.equal(h.state.tabs[tab.id].workspaceId, null);
+    assert.equal(h.state.tabs[tab.id].parentTabId, 3);
+    assert.equal(h.state.tabs[tab.id].manualTag.label, '移动后保留');
+    assert.equal(h.state.tabs[2].parentTabId, tab.id);
+    assert.equal(h.state.tabs[2].workspaceId, null);
+    // A second close/restore must use the current placement and remapped IDs too.
+    await h.message({ type: 'CLOSE_TAB', tabId: tab.id });
+    const again = (await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId)).tab;
+    assert.equal(live.get(again.id).groupId, -1);
+    assert.equal(h.state.tabs[again.id].workspaceId, null);
+    assert.equal(h.state.tabs[again.id].parentTabId, 3);
+    assert.equal(h.state.tabs[2].parentTabId, again.id);
+    assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+    assert.equal(h.state.tabs[again.id].workspaceId, null);
+    assert.equal(h.state.tabs[again.id].parentTabId, 3);
+  });
+}
+
+test('native reopen restores the original workspace, tag, parent and divider slot', async () => {
+  const { h, live, chrome } = setup();
+  h.state.tabs[2].manualTag = { label: '保留', tone: 'soft' };
+  await chrome.tabs.remove(2);
+  const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+  assert.equal(h.state.tabs[tab.id].workspaceId, 'ws');
+  assert.equal(h.state.tabs[tab.id].parentTabId, 1);
+  assert.equal(h.state.tabs[tab.id].manualTag.label, '保留');
+  assert.equal(live.get(tab.id).groupId, 7);
+});
+
+test('native reopen followed by undo/redo reuses the reopened tab without losing metadata', async () => {
+  const { h, live, chrome } = setup();
+  await h.message(tag(1, '保留'));
+  await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+  const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+  const count = live.size;
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(live.size, count, 'undo must not open a duplicate of a natively restored tab');
+  assert.equal(h.state.tabs[2].parentTabId, tab.id);
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(h.state.tabs[tab.id].manualTag, null);
+  assert.equal((await h.message({ type: 'REDO' })).ok, true);
+  assert.equal(h.state.tabs[tab.id].manualTag.label, '保留');
+});
+
+test('delayed ungroup events after native restoration cannot erase the recovered tree', async () => {
+  const { h, live, chrome, event } = setup();
+  await chrome.tabs.remove(1);
+  const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+  h.settleGroups();
+  await event('tabs.onUpdated', tab.id, { groupId: -1 }, { ...live.get(tab.id), groupId: -1 });
+  await event('tabs.onUpdated', 2, { groupId: -1 }, { ...live.get(2), groupId: -1 });
+  assert.equal(h.state.tabs[tab.id].workspaceId, 'ws');
+  assert.equal(h.state.tabs[2].workspaceId, 'ws');
+  assert.equal(h.state.tabs[2].parentTabId, tab.id);
+});
+
+test('updates to another matching URL cannot steal an already undone tab layout', async () => {
+  const { h, live, chrome, event } = setup();
+  h.state.tabs[3].url = live.get(3).url = h.state.tabs[2].url;
+  await h.message({ type: 'CLOSE_TAB', tabId: 2 });
+  await h.message({ type: 'UNDO' });
+  const restored = Object.values(h.state.tabs).find(tab => tab.parentTabId === 1);
+  await event('tabs.onUpdated', 3, { audible: false }, live.get(3));
+  assert.equal(h.state.tabs[3].workspaceId, null);
+  assert.equal(h.state.tabs[3].parentTabId, null);
+  assert.equal(h.state.tabs[restored.tabId].parentTabId, 1);
+});
+
+test('undoing a legacy close record cannot regroup unrelated tabs or erase workspace metadata', async () => {
+  const { h } = setup();
+  await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+  h.history.undo.at(-1).tabs.push({ id: '3', before: { workspaceId: 'ws', order: 20 }, after: { workspaceId: null, order: 1 } });
+  h.state.workspaces[0].todos.push({ id: 'todo', text: '保留待办', completed: false });
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(h.state.tabs[3].workspaceId, null, 'unrelated browser regrouping must not be replayed');
+  assert.equal(h.state.workspaces[0].todos[0].text, '保留待办');
+});
+
+for (const loadingRestore of [false, true]) {
+  test(`native reopen keeps divider slot after other root edits (loading=${loadingRestore})`, async () => {
+    const { h, live, chrome } = setup({ loadingRestore });
+    h.state.tabs[3].workspaceId = 'ws'; live.get(3).groupId = 7;
+    h.state.workspaces[0].dividers = [{ id: 'line', label: '分类' }];
+    h.state.workspaces[0].rootOrder = [{ kind: 'tab', tabId: 1 }, { kind: 'divider', id: 'line' }, { kind: 'tab', tabId: 3 }];
+    await chrome.tabs.remove(3);
+    h.state.workspaces[0].rootOrder.unshift({ kind: 'divider', id: 'new-line' });
+    h.state.workspaces[0].dividers.push({ id: 'new-line', label: '新分类' });
+    const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+    assert.deepEqual(plain(h.state.workspaces[0].rootOrder), [
+      { kind: 'divider', id: 'new-line' }, { kind: 'tab', tabId: 1 },
+      { kind: 'divider', id: 'line' }, { kind: 'tab', tabId: tab.id },
+    ]);
+  });
+}
+
+test('opening a closed URL normally does not steal its layout; native restore survives worker restart', async () => {
+  const { h, live, chrome } = setup();
+  await chrome.tabs.remove(2);
+  const normal = await chrome.tabs.create({ url: 'https://example.test/2', windowId: 1 });
+  assert.equal(h.state.tabs[normal.id].workspaceId, null);
+  await h.message(tag(1, '保存状态'));
+  h.restart();
+  await h.message({ type: 'GET_STATE' });
+  const { tab } = await chrome.sessions.restore((await chrome.sessions.getRecentlyClosed())[0].tab.sessionId);
+  assert.equal(h.state.tabs[tab.id].workspaceId, 'ws');
+  assert.equal(h.state.tabs[tab.id].parentTabId, 1);
+  assert.ok(live.has(normal.id));
+});
+
+test('duplicate closed URLs restore one-to-one and a child can reopen before its parent', async () => {
+  const { h, live, chrome } = setup();
+  live.get(2).url = live.get(1).url;
+  h.state.tabs[2].url = h.state.tabs[1].url;
+  h.state.tabs[1].manualTag = { label: '父', tone: 'soft' };
+  h.state.tabs[2].manualTag = { label: '子', tone: 'soft' };
+  await chrome.tabs.remove(2);
+  await chrome.tabs.remove(1);
+  const recent = await chrome.sessions.getRecentlyClosed();
+  const child = (await chrome.sessions.restore(recent[1].tab.sessionId)).tab;
+  const parent = (await chrome.sessions.restore(recent[0].tab.sessionId)).tab;
+  assert.equal(h.state.tabs[parent.id].manualTag.label, '父');
+  assert.equal(h.state.tabs[child.id].manualTag.label, '子');
+  assert.equal(h.state.tabs[child.id].parentTabId, parent.id);
+});
+
+test('multiple children reopened before their parent all retain the pending parent', async () => {
+  const { h, live, chrome } = setup();
+  h.state.tabs[3].workspaceId = 'ws'; h.state.tabs[3].parentTabId = 1; live.get(3).groupId = 7;
+  await chrome.tabs.remove(2);
+  await chrome.tabs.remove(3);
+  await chrome.tabs.remove(1);
+  const recent = await chrome.sessions.getRecentlyClosed();
+  const first = (await chrome.sessions.restore(recent[2].tab.sessionId)).tab;
+  const second = (await chrome.sessions.restore(recent[1].tab.sessionId)).tab;
+  const parent = (await chrome.sessions.restore(recent[0].tab.sessionId)).tab;
+  assert.equal(h.state.tabs[first.id].parentTabId, parent.id);
+  assert.equal(h.state.tabs[second.id].parentTabId, parent.id);
+});
 
 for (const lateClose of [false, true]) for (const external of [false, true]) {
   test(`root close promotes children into the original slot (late=${lateClose}, external=${external})`, async () => {

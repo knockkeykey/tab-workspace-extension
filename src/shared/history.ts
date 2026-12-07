@@ -97,6 +97,35 @@ export function createHistoryEntry(before: AppState, after: AppState, label: str
   return entry.workspaces.length || entry.tabs.length || entry.archives.length || entry.panelOrder || entry.workspaceOrder || entry.archiveOrder ? entry : null;
 }
 
+/** Old close records also captured unrelated asynchronous browser regrouping. */
+export function sanitizeCloseHistory(entry: HistoryEntry): void {
+  if (entry.retry) sanitizeCloseHistory(entry.retry);
+  if (entry.label !== HISTORY_LABELS.CLOSE_TAB) return;
+  const closedIds = new Set(entry.tabs.filter(change => change.before && !change.after).map(change => Number(change.id)));
+  for (const change of entry.tabs) {
+    if (!change.before || !change.after) continue;
+    const promoted = closedIds.has(change.before.parentTabId!);
+    for (const key of Object.keys({ ...change.before, ...change.after }) as (keyof TabNode)[]) {
+      if (promoted && (key === 'parentTabId' || key === 'order')) continue;
+      delete change.before[key];
+      delete change.after[key];
+    }
+  }
+  entry.tabs = entry.tabs.filter(change => !change.before || !change.after || Object.keys(change.before).length);
+  for (const change of entry.workspaces) {
+    if (!change.before || !change.after) continue;
+    for (const key of Object.keys({ ...change.before, ...change.after }) as (keyof Workspace)[]) {
+      if (key === 'rootOrder') continue;
+      delete change.before[key];
+      delete change.after[key];
+    }
+  }
+  delete entry.workspaceOrder;
+  delete entry.archiveOrder;
+  delete entry.panelOrder;
+  entry.archives = [];
+}
+
 export function historyStatus(history: HistoryData, busy = false) {
   return {
     undoLabel: history.undo.at(-1)?.label ?? null,

@@ -7,9 +7,11 @@ export const TabPopover: React.FC<{
   className?: string;
   role: 'menu' | 'dialog';
   label: string;
+  autoFocus?: boolean;
+  hoverMenu?: boolean;
   onClose: () => void;
   children: React.ReactNode;
-}> = ({ anchor, className = '', role, label, onClose, children }) => {
+}> = ({ anchor, className = '', role, label, autoFocus = true, hoverMenu = false, onClose, children }) => {
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -37,7 +39,7 @@ export const TabPopover: React.FC<{
     position();
     const resizeObserver = new ResizeObserver(position);
     resizeObserver.observe(popup);
-    if (!popup.contains(document.activeElement)) {
+    if (autoFocus && !popup.contains(document.activeElement)) {
       popup.querySelector<HTMLElement>('input, button')?.focus();
     }
     window.addEventListener('resize', position);
@@ -47,7 +49,69 @@ export const TabPopover: React.FC<{
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };
-  }, [anchor]);
+  }, [anchor, autoFocus]);
+
+  useEffect(() => {
+    const popup = ref.current;
+    if (!hoverMenu || !popup) return;
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    const cancelClose = () => clearTimeout(closeTimer);
+    const scheduleClose = () => {
+      cancelClose();
+      closeTimer = setTimeout(() => {
+        // Keyboard navigation keeps the menu available even if the pointer moves away.
+        if (!popup.contains(document.activeElement)) onClose();
+      }, 200);
+    };
+    const closeOtherMenu = () => onClose();
+    document.dispatchEvent(new Event('tabspace-menu-open'));
+    document.addEventListener('tabspace-menu-open', closeOtherMenu);
+    for (const element of [anchor, popup]) {
+      element.addEventListener('mouseenter', cancelClose);
+      element.addEventListener('mouseleave', scheduleClose);
+    }
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        if (popup.contains(document.activeElement) || document.activeElement === anchor) anchor.focus();
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+      const buttons = Array.from(popup.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelClose();
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+          : current < 0 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
+          : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+        return;
+      }
+      const shortcut = `${event.shiftKey ? 'Shift+' : ''}${event.key.toUpperCase()}`;
+      const button = buttons.find(button => button.getAttribute('aria-keyshortcuts') === shortcut);
+      if (button) {
+        event.preventDefault();
+        event.stopPropagation();
+        button.click();
+      }
+    };
+    document.addEventListener('keydown', keydown, true);
+    return () => {
+      cancelClose();
+      document.removeEventListener('tabspace-menu-open', closeOtherMenu);
+      document.removeEventListener('keydown', keydown, true);
+      for (const element of [anchor, popup]) {
+        element.removeEventListener('mouseenter', cancelClose);
+        element.removeEventListener('mouseleave', scheduleClose);
+      }
+    };
+  }, [anchor, hoverMenu, onClose]);
 
   useEffect(() => {
     const dismiss = (e: PointerEvent) => {

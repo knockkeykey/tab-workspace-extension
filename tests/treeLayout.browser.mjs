@@ -69,6 +69,7 @@ for (const width of [220, 260, 320, 420]) {
 
 await page.evaluate(() => document.querySelector('iframe').contentWindow.treeReview.reset(2));
 await page.waitForSelector('#tab-row-102');
+await page.waitForFunction(() => !document.querySelector('iframe').contentDocument.querySelector('.tree-list.is-removing'));
 await checkTreeAlignment();
 await page.evaluate(() => document.querySelector('iframe').contentWindow.treeReview.reset());
 await page.waitForSelector('#tab-row-108');
@@ -81,9 +82,9 @@ await page.evaluate(() => {
   frame.contentWindow.treeReview.setWidth(204);
 });
 await openMenu(108);
-assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建同级标签页默认');
+assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建同级标签页S');
 await page.keyboard.press('ArrowDown');
-assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建子标签页');
+assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.textContent), '新建子标签页C');
 await page.keyboard.press('Escape');
 assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.activeElement.getAttribute('aria-label')), '更多操作');
 await openMenu(108);
@@ -101,7 +102,8 @@ const preview = await page.evaluate(() => {
   };
 });
 assert(preview.fits, 'Tag editor fits a 220px viewport');
-assert(preview.text.includes('重要代码') && preview.text.includes('第 9 层'), 'Tooltip includes draft tag and full ancestry');
+assert(preview.text.includes('重要代码') && preview.text.split('\n').at(-1).split(' › ').length === 9,
+  'Tooltip includes draft tag and full ancestry');
 assert.notEqual(preview.color, 'rgba(0, 0, 0, 0)', 'Portalled editor retains workspace tag colors');
 assert.equal(preview.messages.length, 0, 'Menu and draft editing do not activate tabs or save early');
 await page.click('loc=role:button[name="取消"]');

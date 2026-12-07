@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -105,6 +105,8 @@ export const TabTree: React.FC<TabTreeProps> = ({
   const [editingDividerId, setEditingDividerId] = useState<string | null>(null);
   const [dividerDraft, setDividerDraft] = useState('');
   const [menuTabId, setMenuTabId] = useState<number | null>(null);
+  const [menuAutoFocus, setMenuAutoFocus] = useState(true);
+  const closeMenu = useCallback(() => setMenuTabId(null), []);
   const [popoverAnchor, setPopoverAnchor] = useState<HTMLButtonElement | null>(null);
 
   const effectiveRows: WorkspaceTreeRow[] =
@@ -736,7 +738,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
 
           <div className="tab-hover-actions" onClick={(e) => e.stopPropagation()} onDragStart={(e) => e.preventDefault()}>
             {inlineActionsTabId === node.tabId ? <>
-              <button className="icon-btn icon-btn-sm" title="新建同级标签页（默认）" aria-label="新建同级标签页"
+              <button className="icon-btn icon-btn-sm" title="新建同级标签页" aria-label="新建同级标签页"
                 onClick={() => sendMessage({ type: 'CREATE_SIBLING_TAB', sourceTabId: node.tabId })}>
                 <Plus size={13} />
               </button>
@@ -758,10 +760,17 @@ export const TabTree: React.FC<TabTreeProps> = ({
               aria-label="更多操作"
               aria-haspopup="menu"
               aria-expanded={isMenuOpen}
+              onMouseEnter={(e) => {
+                if (editingTagTabId !== null || draggedTabId !== null || draggedDivider !== null) return;
+                setMenuAutoFocus(false);
+                setPopoverAnchor(e.currentTarget);
+                setMenuTabId(node.tabId);
+              }}
               onClick={(e) => {
+                setMenuAutoFocus(true);
                 setPopoverAnchor(e.currentTarget);
                 setEditingTagTabId(null);
-                setMenuTabId(isMenuOpen ? null : node.tabId);
+                setMenuTabId(node.tabId);
               }}
             >
               <MoreHorizontal size={14} />
@@ -783,34 +792,35 @@ export const TabTree: React.FC<TabTreeProps> = ({
           </div>
 
           {isMenuOpen && popoverAnchor && (
-            <TabPopover anchor={popoverAnchor} role="menu" label="标签页操作" onClose={() => setMenuTabId(null)}>
-              <button className="popover-item" role="menuitem" onClick={() => {
+            <TabPopover anchor={popoverAnchor} role="menu" label="标签页操作"
+              hoverMenu autoFocus={menuAutoFocus} onClose={closeMenu}>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="S" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
                 sendMessage({ type: 'CREATE_SIBLING_TAB', sourceTabId: node.tabId });
-              }}><Plus size={13} />新建同级标签页<span className="tab-create-default">默认</span></button>
-              <button className="popover-item" role="menuitem" onClick={() => {
+              }}><Plus size={13} />新建同级标签页<kbd className="tab-menu-shortcut" aria-hidden="true">S</kbd></button>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="C" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
                 sendMessage({ type: 'CREATE_CHILD_TAB', parentTabId: node.tabId });
-              }}><CornerDownRight size={13} />新建子标签页</button>
-              <button className="popover-item" role="menuitem" onClick={() => {
+              }}><CornerDownRight size={13} />新建子标签页<kbd className="tab-menu-shortcut" aria-hidden="true">C</kbd></button>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="D" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
                 sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId });
-              }}><Copy size={12} />复制副本</button>
-              <button className="popover-item" role="menuitem" onClick={() =>
+              }}><Copy size={12} />复制副本<kbd className="tab-menu-shortcut" aria-hidden="true">D</kbd></button>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="T" onClick={() =>
                 openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium')
-              }><Tag size={12} />手动设置标签</button>
+              }><Tag size={12} />手动设置标签<kbd className="tab-menu-shortcut" aria-hidden="true">T</kbd></button>
               <div className="popover-divider" role="separator" />
-              <button className="popover-item danger" role="menuitem" onClick={(e) => {
+              <button className="popover-item danger" role="menuitem" aria-keyshortcuts="X" onClick={(e) => {
                 setMenuTabId(null);
                 sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: e.altKey || e.shiftKey });
-              }}><X size={13} />关闭标签</button>
-              {hasChildren && <button className="popover-item danger" role="menuitem" onClick={() => {
+              }}><X size={13} />关闭标签<kbd className="tab-menu-shortcut" aria-hidden="true">X</kbd></button>
+              {hasChildren && <button className="popover-item danger" role="menuitem" aria-keyshortcuts="Shift+X" onClick={() => {
                 setMenuTabId(null);
                 sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: true });
-              }}><X size={13} />关闭整棵子树</button>}
+              }}><X size={13} />关闭整棵子树<kbd className="tab-menu-shortcut" aria-hidden="true">Shift+X</kbd></button>}
             </TabPopover>
           )}
 

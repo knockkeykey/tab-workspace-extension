@@ -1,8 +1,36 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-export const MOTION_EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)';
+export const MOTION_EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+export const MOTION_EASE_IN_OUT = 'cubic-bezier(0.77, 0, 0.175, 1)';
+export const MOTION_EASE_DRAWER = 'cubic-bezier(0.32, 0.72, 0, 1)';
 export const MOTION_EASE_STANDARD = 'cubic-bezier(0.2, 0, 0, 1)';
-export const MOTION_EASE_IN = 'cubic-bezier(0.4, 0, 1, 1)';
+export const MOTION_EASE_DISMISS = MOTION_EASE_OUT;
+
+const arrivalFlashTimers = new WeakMap<HTMLElement, number>();
+
+/**
+ * Plays a single subtle arrival highlight on an element (e.g. after move or restore)
+ * and guarantees class cleanup even when the animation runs on ::after or a hidden tab.
+ */
+export function triggerArrivalFlash(el: HTMLElement, durationMs = 620): void {
+  const prevTimer = arrivalFlashTimers.get(el);
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer);
+  }
+  el.classList.remove('causal-arrival-flash');
+  void el.offsetWidth;
+  el.classList.add('causal-arrival-flash');
+  const clear = () => {
+    const t = arrivalFlashTimers.get(el);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      arrivalFlashTimers.delete(el);
+    }
+    el.classList.remove('causal-arrival-flash');
+  };
+  el.addEventListener('animationend', clear, { once: true });
+  arrivalFlashTimers.set(el, window.setTimeout(clear, durationMs));
+}
 
 export function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -58,8 +86,12 @@ export function usePresence(
 }
 
 interface FlipSnapshot {
+  el: HTMLElement;
   x: number;
   y: number;
+  width: number;
+  height: number;
+  opacity: string;
   animation?: Animation;
   dx?: number;
   dy?: number;
@@ -74,10 +106,14 @@ export interface FlipListOptions {
   easing?: string;
   itemSelector?: string;
   keyAttr?: string;
+  /** Animate removed items out as inert ghosts before surviving items close the gap. */
+  exitAnimation?: boolean;
+  /** Animate newly inserted or restored items in with a subtle arrival highlight. */
+  enterAnimation?: boolean;
 }
 
 /**
- * Lightweight WAAPI FLIP hook for vertical/grid lists (workspace cards, todos, etc.).
+ * Lightweight WAAPI FLIP hook for vertical/grid lists (workspace cards, todos, archives).
  * Automatically skips initial mount and respects prefers-reduced-motion.
  */
 export function useFlipList(
@@ -92,9 +128,12 @@ export function useFlipList(
     easing = MOTION_EASE_OUT,
     itemSelector = '[data-flip-key]',
     keyAttr = 'flipKey',
+    exitAnimation = false,
+    enterAnimation = exitAnimation,
   } = options;
 
   const prevRef = useRef(new Map<string, FlipSnapshot>());
+  const runningGhostsRef = useRef(new Map<Animation, () => void>());
   const hasMountedRef = useRef(false);
 
   useLayoutEffect(() => {
@@ -112,40 +151,133 @@ export function useFlipList(
     }
 
     const bounds = container.getBoundingClientRect();
-    const current = new Map<string, { el: HTMLElement; x: number; y: number }>();
+    const scrollLeft = container.scrollLeft;
+    const scrollTop = container.scrollTop;
+    const current = new Map<
+      string,
+      { el: HTMLElement; x: number; y: number; width: number; height: number; opacity: string }
+    >();
     for (const el of container.querySelectorAll<HTMLElement>(itemSelector)) {
       const key = el.dataset[keyAttr];
       if (!key) continue;
       const rect = el.getBoundingClientRect();
-      current.set(key, { el, x: rect.left - bounds.left, y: rect.top - bounds.top });
+      current.set(key, {
+        el,
+        x: rect.left - bounds.left + scrollLeft,
+        y: rect.top - bounds.top + scrollTop,
+        width: rect.width,
+        height: rect.height,
+        opacity: getComputedStyle(el).opacity,
+      });
     }
 
     const nextSnaps = new Map<string, FlipSnapshot>();
-    const shouldAnimate =
-      hasMountedRef.current && enabled && !prefersReducedMotion() && typeof container.animate === 'function';
+    const reduceMotion = prefersReducedMotion();
+    const canAnimate = hasMountedRef.current && enabled && typeof container.animate === 'function';
+    const shouldFlip = canAnimate && !reduceMotion;
 
-    const moves: Array<{ key: string; el: HTMLElement; x: number; y: number; dx: number; dy: number }> = [];
+    const removed =
+      canAnimate && exitAnimation
+        ? [...prevRef.current].filter(([key]) => !current.has(key))
+        : [];
+
+    if (removed.length > 0 && removed.length <= maxAnimatedItems) {
+      removed.forEach(([key, snap], index) => {
+        const start = starts.get(key) ?? { x: snap.x, y: snap.y };
+        const ghost = snap.el.cloneNode(true) as HTMLElement;
+        ghost.removeAttribute('id');
+        ghost.removeAttribute(`data-${keyAttr.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+        ghost.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+        ghost
+          .querySelectorAll('.confirm-overlay, [role="dialog"], [role="menu"]')
+          .forEach((el) => el.remove());
+        ghost.classList.add('flip-removal-ghost');
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.inert = true;
+        Object.assign(ghost.style, {
+          left: `${start.x}px`,
+          top: `${start.y}px`,
+          width: `${snap.width}px`,
+          height: `${snap.height}px`,
+          opacity: snap.opacity,
+          margin: '0',
+        });
+        container.prepend(ghost);
+
+        const stagger = reduceMotion ? 0 : Math.min(index * 20, 60);
+        const frames: Keyframe[] = reduceMotion
+          ? [
+              { opacity: snap.opacity, transform: 'none' },
+              { opacity: 0, transform: 'none' },
+            ]
+          : [
+              { opacity: snap.opacity, transform: 'none' },
+              { opacity: 0, transform: 'scale(0.97)' },
+            ];
+        const animation = ghost.animate(frames, {
+          duration: reduceMotion ? 90 : 140,
+          delay: stagger,
+          easing: reduceMotion ? 'ease-out' : MOTION_EASE_OUT,
+          fill: 'forwards',
+        });
+        const cleanup = () => {
+          ghost.remove();
+          runningGhostsRef.current.delete(animation);
+        };
+        runningGhostsRef.current.set(animation, cleanup);
+        animation.onfinish = animation.oncancel = cleanup;
+      });
+    }
+
+    const added: Array<{ key: string; el: HTMLElement }> = [];
+    const moves: Array<{
+      key: string;
+      el: HTMLElement;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      opacity: string;
+      dx: number;
+      dy: number;
+    }> = [];
     for (const [key, item] of current) {
       const start = starts.get(key);
-      if (shouldAnimate && start) {
+      if (!start) {
+        if (canAnimate && enterAnimation) {
+          added.push({ key, el: item.el });
+        }
+      } else if (shouldFlip) {
         const dx = start.x - item.x;
         const dy = start.y - item.y;
         if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
-          moves.push({ key, el: item.el, x: item.x, y: item.y, dx, dy });
+          moves.push({ key, ...item, dx, dy });
         }
       }
-      nextSnaps.set(key, { x: item.x, y: item.y });
+      nextSnaps.set(key, {
+        el: item.el,
+        x: item.x,
+        y: item.y,
+        width: item.width,
+        height: item.height,
+        opacity: item.opacity,
+      });
     }
 
-    if (shouldAnimate && moves.length > 0 && moves.length <= maxAnimatedItems) {
+    if (shouldFlip && moves.length > 0 && moves.length <= maxAnimatedItems) {
+      const moveDelay = removed.length > 0 ? 80 : 0;
       for (const move of moves) {
         const animation = move.el.animate(
           [{ transform: `translate(${move.dx}px, ${move.dy}px)` }, { transform: 'none' }],
-          { duration, easing, fill: 'backwards' }
+          { duration, delay: moveDelay, easing, fill: 'backwards' }
         );
         nextSnaps.set(move.key, {
+          el: move.el,
           x: move.x,
           y: move.y,
+          width: move.width,
+          height: move.height,
+          opacity: move.opacity,
           animation,
           dx: move.dx,
           dy: move.dy,
@@ -153,14 +285,38 @@ export function useFlipList(
       }
     }
 
+    if (added.length > 0 && added.length <= maxAnimatedItems) {
+      added.forEach(({ el }, index) => {
+        const stagger = reduceMotion ? 0 : Math.min(index * 30, 90);
+        const enterFrames: Keyframe[] = reduceMotion
+          ? [{ opacity: 0 }, { opacity: 1 }]
+          : [
+              { opacity: 0, transform: 'translateY(-6px) scale(0.97)' },
+              { opacity: 1, transform: 'none' },
+            ];
+        el.animate(enterFrames, {
+          duration: reduceMotion ? 120 : 200,
+          delay: stagger,
+          easing: reduceMotion ? 'ease-out' : MOTION_EASE_OUT,
+          fill: 'backwards',
+        });
+        triggerArrivalFlash(el);
+      });
+    }
+
     prevRef.current = nextSnaps;
     hasMountedRef.current = true;
-  }, [signature, enabled, maxAnimatedItems, duration, easing, itemSelector, keyAttr]);
+  }, [signature, enabled, maxAnimatedItems, duration, easing, itemSelector, keyAttr, exitAnimation, enterAnimation]);
 
   useEffect(() => {
     return () => {
       for (const snap of prevRef.current.values()) snap.animation?.cancel();
       prevRef.current.clear();
+      for (const [animation, cleanup] of runningGhostsRef.current) {
+        animation.cancel();
+        cleanup();
+      }
+      runningGhostsRef.current.clear();
     };
   }, []);
 }

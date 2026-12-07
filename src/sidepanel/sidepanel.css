@@ -236,14 +236,24 @@
 }
 
 .sp-content {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 12px 12px 28px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.flip-removal-ghost {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  transform-origin: center center;
+  overflow: hidden;
 }
 
 /* Workspace Bordered Card */
@@ -452,6 +462,7 @@
 /* Workspace body */
 .ws-body {
   padding: 2px 6px 8px 10px;
+  overflow-x: clip;
 }
 
 .ws-recovery {
@@ -495,9 +506,9 @@
 
 .tree-list > .tree-removal-ghost {
   position: absolute;
-  z-index: 3;
+  z-index: 0;
   pointer-events: none;
-  transform-origin: left center;
+  transform-origin: center center;
 }
 
 .tree-removal-ghost .tab-hover-actions {
@@ -538,6 +549,7 @@
 .tab-row {
   --row-bg-left: 0px;
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -937,6 +949,14 @@
 
 .popover-item.danger {
   color: var(--danger-system);
+}
+
+.tab-menu-shortcut {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 10px;
 }
 
 .tab-popover {
@@ -1828,18 +1848,6 @@
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   border: 0.5px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
-  animation: quickDropSlideLeft 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes quickDropSlideLeft {
-  from {
-    opacity: 0;
-    transform: translateX(14px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-  }
 }
 
 .quick-drop-header {
@@ -1894,11 +1902,11 @@
   user-select: none;
   flex-shrink: 0;
   transition:
-    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.14s ease,
-    background 0.14s ease,
-    box-shadow 0.14s ease,
-    color 0.14s ease;
+    transform var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease,
+    color var(--motion-fast) ease;
 }
 
 /* Prevent child nodes from triggering spurious dragleave events */
@@ -3413,8 +3421,6 @@
 .tab-row.is-origin-related:hover:not(.is-active):not(.drag-over-tab)::after {
   background: rgba(var(--ws-rgb), .09);
 }
-.tab-create-default { margin-left: auto; color: var(--text-secondary); font-size: 10px; }
-
 /* ==========================================================================
    Stage 3: Comprehension-first Overlay & Micro-Interaction Motion
    ========================================================================== */
@@ -3446,8 +3452,8 @@
   transform-origin: top right;
   animation: popoverPopDown var(--motion-fast) var(--ease-out);
   transition:
-    opacity 115ms var(--ease-in),
-    transform 115ms var(--ease-in);
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 .tab-popover[data-placement="top"] {
@@ -3529,17 +3535,22 @@
   animation: smartBackdropEnter var(--motion-fast) var(--ease-out);
 }
 
-/* QuickDropDock paired exit */
+/* QuickDropDock interruptible enter + symmetric exit (transitions, no keyframes) */
 .quick-drop-dock {
+  opacity: 1;
+  transform: translateX(0) scale(1);
   transition:
     opacity var(--motion-fast) var(--ease-out),
-    transform var(--motion-fast) var(--ease-out);
+    transform 180ms var(--ease-out);
 }
 
+.quick-drop-dock[data-presence="entering"],
 .quick-drop-dock[data-presence="exiting"] {
   opacity: 0;
   transform: translateX(14px) scale(0.98);
-  animation: none;
+}
+
+.quick-drop-dock[data-presence="exiting"] {
   pointer-events: none;
 }
 
@@ -3607,7 +3618,7 @@
 .confirm-btn-cancel:active:not(:disabled),
 .confirm-btn-danger:active:not(:disabled),
 .smart-dialog-button:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 
 /* Restrained audio pulse on PlayingTabs button */
@@ -3627,19 +3638,40 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Keep gentle opacity feedback for comprehension; remove spatial movement and ambient loops */
   .popover-menu,
   .tab-popover,
   .confirm-overlay,
   .confirm-overlay .confirm-dialog,
-  .smart-dialog[open],
-  .smart-dialog[open]::backdrop,
   .quick-drop-dock,
-  .sp-toast,
-  .tab-row::after,
+  .sp-toast {
+    animation: none !important;
+    transition: opacity 120ms ease-out !important;
+  }
+
+  .popover-menu[data-presence="entering"],
+  .popover-menu[data-presence="exiting"],
+  .confirm-overlay[data-presence="entering"] .confirm-dialog,
+  .confirm-overlay[data-presence="exiting"] .confirm-dialog,
+  .quick-drop-dock[data-presence="entering"],
+  .quick-drop-dock[data-presence="exiting"] {
+    transform: none !important;
+  }
+
+  .sp-toast[data-presence="entering"],
+  .sp-toast[data-presence="open"],
+  .sp-toast[data-presence="exiting"] {
+    transform: translateX(-50%) !important;
+  }
+
+  .smart-dialog[open],
+  .smart-dialog[open]::backdrop {
+    animation-name: reducedFadeIn !important;
+    animation-duration: 120ms !important;
+  }
+
   .todo-check,
-  .todo-title,
   .sp-playing-button svg {
     animation: none !important;
-    transition-duration: 0.01ms !important;
   }
 }

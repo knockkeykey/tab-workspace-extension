@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Circle, Globe, RotateCcw, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, CheckCircle2, Circle, Globe, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { useFlipList } from '../shared/motion';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { applyTheme } from '../shared/theme';
 import { buildArchivedTree, type ArchivedTreeItem } from '../shared/tree';
@@ -18,7 +19,32 @@ function formatDate(ts: number): string {
 
 const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => {
   const [tab, setTab] = useState<'tree' | 'todos'>('tree');
+  const [restoreState, setRestoreState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const restoreTimerRef = useRef<number | null>(null);
   const tree = useMemo(() => buildArchivedTree(archive.tabs), [archive.tabs]);
+
+  useEffect(() => {
+    return () => {
+      if (restoreTimerRef.current !== null) window.clearTimeout(restoreTimerRef.current);
+    };
+  }, []);
+
+  const handleRestore = async () => {
+    if (restoreState === 'busy') return;
+    setRestoreState('busy');
+    try {
+      await sendMessage({
+        type: 'RESTORE_ARCHIVE',
+        archiveId: archive.id,
+        deleteAfter: false,
+      });
+      setRestoreState('done');
+      if (restoreTimerRef.current !== null) window.clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = window.setTimeout(() => setRestoreState('idle'), 1800);
+    } catch {
+      setRestoreState('idle');
+    }
+  };
 
   const renderBranch = (item: ArchivedTreeItem) => (
     <div key={item.node.id}>
@@ -51,7 +77,11 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
   );
 
   return (
-    <article className="arc-card" data-ws-color={archive.color}>
+    <article
+      className={`arc-card ${restoreState === 'done' ? 'workspace-absorb-pulse' : ''}`}
+      data-flip-key={`arc:${archive.id}`}
+      data-ws-color={archive.color}
+    >
       <div className="arc-header">
         <div className="arc-title-wrap">
           <span className="arc-dot" />
@@ -62,16 +92,11 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
         <div className="arc-actions">
           <button
             className="btn-apple"
-            onClick={() =>
-              sendMessage({
-                type: 'RESTORE_ARCHIVE',
-                archiveId: archive.id,
-                deleteAfter: false,
-              })
-            }
+            disabled={restoreState === 'busy'}
+            onClick={() => void handleRestore()}
           >
-            <RotateCcw size={13} />
-            恢复工作区
+            {restoreState === 'done' ? <Check size={13} /> : <RotateCcw size={13} />}
+            {restoreState === 'busy' ? '恢复中…' : restoreState === 'done' ? '已恢复到侧边栏' : '恢复工作区'}
           </button>
           <button
             className="btn-apple-ghost"
@@ -134,6 +159,7 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
   const [query, setQuery] = useState('');
+  const gridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     fetchAppState()
@@ -167,6 +193,19 @@ export const App: React.FC = () => {
     );
   }, [state, query]);
 
+  const archiveFlipSignature = useMemo(
+    () => filtered.map((arc) => `arc:${arc.id}`).join('|'),
+    [filtered]
+  );
+
+  useFlipList(gridRef, archiveFlipSignature, {
+    enabled: !query.trim(),
+    maxAnimatedItems: 16,
+    duration: 220,
+    exitAnimation: true,
+    enterAnimation: true,
+  });
+
   return (
     <div className="page-shell">
       <div className="page-container">
@@ -190,7 +229,7 @@ export const App: React.FC = () => {
             {query ? '没有匹配的归档工作区' : '还没有归档的工作区'}
           </div>
         ) : (
-          <div className="archive-grid">
+          <div className="archive-grid" ref={gridRef}>
             {filtered.map((arc) => (
               <ArchivedCard key={arc.id} archive={arc} />
             ))}

@@ -28,16 +28,17 @@
   --radius-row: 8px;
   --radius-pill: 999px;
 
-  /* Motion Tokens (Comprehension-first Apple HIG) */
+  /* Motion Tokens (Emil Kowalski / Apple HIG comprehension-first curves) */
   --motion-instant: 90ms;
   --motion-fast: 140ms;
   --motion-normal: 200ms;
-  --motion-spatial: 240ms;
+  --motion-spatial: 230ms;
   --motion-highlight: 560ms;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
 
   /* Theme-dependent alpha weights for workspace colors */
@@ -298,14 +299,40 @@ button {
 @keyframes causalArrivalFlash {
   0% {
     background-color: rgba(var(--ws-rgb, 0, 122, 255), 0.22);
+    box-shadow: inset 0 0 0 1px rgba(var(--ws-rgb, 0, 122, 255), 0.32);
   }
   100% {
     background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
   }
 }
 
 .causal-arrival-flash {
   animation: causalArrivalFlash var(--motion-highlight) var(--ease-out) 1;
+}
+
+/* On .tab-row, apply arrival highlight on ::after so it aligns with --row-bg-left and --radius-row */
+.tab-row.causal-arrival-flash {
+  animation: none;
+}
+
+.tab-row.causal-arrival-flash::after {
+  animation: causalArrivalFlash var(--motion-highlight) var(--ease-out) 1;
+}
+
+/* On cards (.ws-card / .arc-card), use an outer ring flash so card background gradients stay clean */
+@keyframes causalCardFlash {
+  0% {
+    box-shadow: 0 0 0 2px rgba(var(--ws-rgb, 0, 122, 255), 0.42), var(--shadow-sm);
+  }
+  100% {
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+.ws-card.causal-arrival-flash,
+.arc-card.causal-arrival-flash {
+  animation: causalCardFlash var(--motion-highlight) var(--ease-out) 1;
 }
 
 /* Subtle workspace absorb feedback when a tab lands via drop or smart organize */
@@ -386,11 +413,11 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --motion-instant: 0.01ms;
-    --motion-fast: 0.01ms;
-    --motion-normal: 0.01ms;
+    --motion-instant: 80ms;
+    --motion-fast: 120ms;
+    --motion-normal: 140ms;
     --motion-spatial: 0.01ms;
-    --motion-highlight: 220ms;
+    --motion-highlight: 360ms;
   }
 
   *,
@@ -399,11 +426,22 @@ button {
     scroll-behavior: auto !important;
   }
 
-  .collapsible-panel,
-  .disclosure-chevron,
-  .view-panel-enter,
-  .workspace-absorb-pulse {
-    animation-duration: 0.01ms !important;
+  /* Reduced motion = gentler, not zero: drop spatial movement, keep subtle opacity/highlight cues */
+  .collapsible-panel {
+    transition: opacity var(--motion-fast) ease-out;
+  }
+
+  .disclosure-chevron {
     transition-duration: 0.01ms !important;
   }
+
+  .view-panel-enter {
+    animation-name: reducedFadeIn;
+    animation-duration: var(--motion-fast);
+  }
+}
+
+@keyframes reducedFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }

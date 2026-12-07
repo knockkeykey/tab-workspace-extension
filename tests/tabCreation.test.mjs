@@ -11,6 +11,7 @@ const { outputFiles } = await build({
     get state() { return state; },
     setState(next) { state = next; initPromise = Promise.resolve(); trackedWindowIds.add(1); },
     initial: createInitialState, message: handleMessage, refresh: tabFromChrome,
+    rootRows: buildWorkspaceRootRows,
   };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
@@ -28,6 +29,7 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
     tabs: { ...api, onCreated: { addListener(fn) { onCreated = fn; } }, onUpdated: { addListener(fn) { onUpdated = fn; } },
       onRemoved: event, onActivated: event, onMoved: event, onAttached: event, onDetached: event,
       query: async () => [{ id: 1, index: 4 }, { id: 2, index: 5 }, { id: 3, index: 6 }],
+      get: async () => ({ ...created }),
       create: async props => {
         calls.push(props);
         if (fail) throw new Error('creation refused');
@@ -58,7 +60,10 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
   h.setState(state);
   return { h, calls, lateEvent: () => onCreated(created),
     finishGrouping: () => timers.filter(timer => timer.delay === 400).forEach(timer => timer.fn()),
-    inheritedUpdate: () => onUpdated(10, { groupId: 7 }, { ...created, groupId: 7 }) };
+    inheritedUpdate: () => {
+      created.groupId = 7;
+      return onUpdated(10, { groupId: 7 }, { ...created });
+    } };
 }
 
 for (const workspaceId of ['ws', null]) for (const nested of [false, true]) for (const eventTiming of ['before', 'after']) {
@@ -120,3 +125,32 @@ test('workspace creation still appends a root tab to the requested workspace', a
   assert.equal(h.state.tabs[10].parentTabId, null);
   assert.ok(h.state.workspaces[0].rootOrder.some(entry => entry.tabId === 10));
 });
+
+for (const eventTiming of ['before', 'after']) {
+  for (const { rootOrder, dividers } of [
+    { rootOrder: [], dividers: [] },
+    { rootOrder: [{ kind: 'tab', tabId: 1 }], dividers: [] },
+    { rootOrder: [], dividers: [{ id: 'divider' }] },
+    { rootOrder: [{ kind: 'tab', tabId: 1 }], dividers: [{ id: 'divider' }] },
+    { rootOrder: [{ kind: 'divider', id: 'divider' }], dividers: [{ id: 'divider' }] },
+    { rootOrder: [{ kind: 'tab', tabId: 3 }, { kind: 'divider', id: 'divider' }, { kind: 'tab', tabId: 1 }], dividers: [{ id: 'divider' }] },
+  ]) {
+    test(`workspace new tab follows all existing rows (${eventTiming}, dividers=${dividers.length}, order=${JSON.stringify(rootOrder)})`, async () => {
+      const { h, lateEvent } = setup({ eventTiming });
+      const ws = h.state.workspaces[0];
+      ws.rootOrder = structuredClone(rootOrder);
+      ws.dividers = structuredClone(dividers);
+      const visibleRows = () => Array.from(h.rootRows(Object.values(h.state.tabs), ws.dividers, ws.rootOrder),
+        row => row.kind === 'tab' ? row.item.node.tabId : row.divider.id);
+      const previousRows = visibleRows();
+
+      const result = await h.message({ type: 'CREATE_WORKSPACE_TAB', workspaceId: 'ws', windowId: 1 });
+      assert.equal(result.ok, true);
+      if (eventTiming === 'after') await lateEvent();
+
+      assert.deepEqual(visibleRows(), [...previousRows, 10], 'keep every old row in place and append the new tab last');
+      assert.equal(h.state.tabs[10].parentTabId, null);
+      assert.equal(h.state.tabs[2].parentTabId, 1, 'existing child stays attached to its parent');
+    });
+  }
+}

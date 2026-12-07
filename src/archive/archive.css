@@ -53,9 +53,18 @@
 }
 
 .archive-grid {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.flip-removal-ghost {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  transform-origin: center center;
+  overflow: hidden;
 }
 
 .arc-card {
@@ -126,8 +135,13 @@
   opacity: 0.9;
 }
 
-.btn-apple:active {
-  transform: scale(0.96);
+.btn-apple:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-apple:disabled {
+  opacity: 0.72;
+  cursor: default;
 }
 
 .btn-apple-ghost {
@@ -147,7 +161,7 @@
 }
 
 .btn-apple-ghost:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
 }
 
 .arc-segmented {

@@ -66,7 +66,7 @@ const motion = await page.evaluate(() => ({
     x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y, position: getComputedStyle(el).position,
   })),
 }));
-assert(motion.effects.some(effect => effect.key === 'exit' && effect.duration === 140));
+assert(motion.effects.some(effect => effect.key === 'exit' && effect.duration === 130));
 for (const key of ['tab:2', 'tab:3', 'tab:4', 'tab:20', 'divider:line']) {
   assert(motion.effects.some(effect => effect.key === key), `Movement exists for ${key}`);
   assert(Math.abs(motion.start[key].x - before[key].x) < 0.5 && Math.abs(motion.start[key].y - before[key].y) < 0.5,
@@ -75,7 +75,7 @@ for (const key of ['tab:2', 'tab:3', 'tab:4', 'tab:20', 'divider:line']) {
 assert(motion.inertGhost);
 assert(motion.ghost.every(ghost => ghost.position === 'absolute' && Math.abs(ghost.x - before['tab:1'].x) < 0.5 &&
   Math.abs(ghost.y - before['tab:1'].y) < 0.5), 'Exit stays at the deleted row, outside document flow');
-await page.evaluate(() => window.motionReview.animations.forEach(({ animation }) => { animation.currentTime = 85; }));
+await page.evaluate(() => window.motionReview.animations.forEach(({ animation }) => { animation.currentTime = 95; }));
 console.log(await page.screenshot({ path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tab-removal-during.png',
   clip: { x: 0, y: 0, width: 320, height: 440 } }));
 await settle();
@@ -140,7 +140,7 @@ await page.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduc
 await reset();
 await close(1);
 const reduced = await page.evaluate(() => window.motionReview.animations.map(({ key, frames, options }) => ({ key, frames, duration: options.duration })));
-assert(reduced.length === 1 && reduced[0].key === 'exit' && reduced[0].duration === 80);
+assert(reduced.length === 1 && reduced[0].key === 'exit' && reduced[0].duration === 90);
 assert(reduced[0].frames.every(frame => frame.transform === 'none'));
 await settle();
 await page.cdp('Emulation.setEmulatedMedia', { features: [] });

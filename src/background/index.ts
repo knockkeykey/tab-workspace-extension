@@ -8,7 +8,7 @@ import { restoreWorkspaceTabs } from '../shared/tabRestore';
 import { ExternalTabReturn, EXTERNAL_RETURN_STORAGE_KEY, type ExternalReturnSnapshot } from '../shared/externalTabReturn';
 import {
   applyHistoryEntry, clone, createHistoryEntry, HISTORY_LABELS, HISTORY_LIMIT,
-  HISTORY_STORAGE_KEY, historyStatus, recordHistory, remapHistoryTab, remapStateTab,
+  HISTORY_STORAGE_KEY, historyStatus, recordHistory, remapHistoryTab, remapStateTab, sanitizeCloseHistory,
   type HistoryData, type HistoryEntry,
 } from '../shared/history';
 import { createInitialState, loadAppState, migrateSettings, saveAppState } from '../shared/storage';
@@ -118,6 +118,8 @@ let history: HistoryData = { undo: [], redo: [] };
 let historyReplaying = false;
 let historyBusy = false;
 let messageQueue: Promise<unknown> = Promise.resolve();
+const CLOSED_LAYOUT_STORAGE_KEY = 'tabspace_closed_layout_v1';
+let closedLayouts: { tabId: number; entry: HistoryEntry; sessionId?: string }[] = [];
 
 function updateHistoryStatus(): void {
   state.history = historyStatus(history, historyBusy);
@@ -128,11 +130,12 @@ async function saveHistory(): Promise<void> {
   // Keep the newest steps if a large batch reaches Chrome's session quota.
   while (true) {
     try {
-      await chrome.storage.session.set({ [HISTORY_STORAGE_KEY]: history });
+      await chrome.storage.session.set({ [HISTORY_STORAGE_KEY]: history, [CLOSED_LAYOUT_STORAGE_KEY]: closedLayouts });
       return;
     } catch (error) {
       if (history.undo.length > 1) history.undo.shift();
       else if (history.redo.length > 1) history.redo.shift();
+      else if (closedLayouts.length > 1) closedLayouts.shift();
       else {
         console.warn('TabSpace: unable to persist undo history', error);
         return;
@@ -164,6 +167,82 @@ function remapTabEverywhere(oldId: number, newId: number, baseline: AppState): v
   remapStateTab(state, oldId, newId);
   remapStateTab(baseline, oldId, newId);
   for (const entry of [...history.undo, ...history.redo]) remapHistoryTab(entry, oldId, newId);
+  for (const layout of closedLayouts) {
+    remapHistoryTab(layout.entry, oldId, newId);
+    if (layout.tabId === oldId) layout.tabId = newId;
+  }
+}
+
+async function rememberClosedLayout(before: AppState, tabId: number): Promise<void> {
+  const after = clone(before);
+  const node = after.tabs[tabId];
+  if (!node) return;
+  removeTabFromTree(after.tabs, tabId, after.workspaces.find(ws => ws.id === node.workspaceId));
+  const entry = createHistoryEntry(before, after, HISTORY_LABELS.CLOSE_TAB!)!;
+  const layout = { tabId, entry, sessionId: undefined as string | undefined };
+  // Install the snapshot before awaiting Chrome, so an immediate reopen can find it.
+  closedLayouts.push(layout);
+  closedLayouts = closedLayouts.slice(-HISTORY_LIMIT);
+  const recent = await recentlyClosedTabs();
+  const claimed = new Set(closedLayouts.map(item => item.sessionId).filter(Boolean));
+  // Session records do not retain the live window ID (Chromium reports 0).
+  layout.sessionId = recent.find(tab => tab.url === node.url &&
+    tab.sessionId && !claimed.has(tab.sessionId))?.sessionId;
+  await saveHistory();
+}
+
+async function tryRestoreClosedLayout(tab: chrome.tabs.Tab): Promise<boolean> {
+  const url = tab.url || tab.pendingUrl;
+  if (tab.id === undefined || !url || !closedLayouts.length) return false;
+  const recent = await recentlyClosedTabs();
+  const layout = [...closedLayouts].reverse().find(item => {
+    const saved = item.entry.tabs.find(change => Number(change.id) === item.tabId)?.before;
+    // A normal visit to the same URL must never consume a closed tab's layout.
+    return !state.tabs[item.tabId] && item.sessionId && !recent.some(ct => ct.sessionId === item.sessionId) &&
+      saved?.url === url && saved.windowId === tab.windowId;
+  });
+  if (!layout) return false;
+  const oldId = layout.tabId;
+  remapTabEverywhere(oldId, tab.id, clone(state));
+  const saved = layout.entry.tabs.find(change => Number(change.id) === tab.id)!.before as TabNode;
+  const pendingParents = Object.values(state.tabs).filter(node => node.parentTabId !== null &&
+    !state.tabs[node.parentTabId] && closedLayouts.some(item => item.tabId === node.parentTabId))
+    .map(node => [node.tabId, node.parentTabId] as const);
+  // Discard the loading placeholder, if onCreated ran before the URL was available.
+  delete state.tabs[tab.id];
+  applyHistoryEntry(state, layout.entry, 'undo');
+  for (const [id, parentId] of pendingParents) if (state.tabs[id]) state.tabs[id].parentTabId = parentId;
+  const ws = saved.workspaceId ? findWorkspaceById(saved.workspaceId) : undefined;
+  const node = tabFromChrome(tab, saved, ws?.id ?? null, saved.parentTabId);
+  node.order = saved.order;
+  if (node.parentTabId !== null && !state.tabs[node.parentTabId] &&
+    !closedLayouts.some(item => item.tabId === node.parentTabId)) node.parentTabId = null;
+  state.tabs[tab.id] = node;
+  if (ws && node.parentTabId === null && !ws.rootOrder.some(ref => ref.kind === 'tab' && ref.tabId === tab.id)) {
+    const previous = layout.entry.workspaces.find(change => change.id === ws.id)?.before?.rootOrder ?? [];
+    const slot = previous.findIndex(ref => ref.kind === 'tab' && ref.tabId === tab.id);
+    const key = (ref: WorkspaceRootEntry) => ref.kind === 'tab' ? `tab:${ref.tabId}` : `divider:${ref.id}`;
+    const following = previous.slice(slot + 1).find(ref => ws.rootOrder.some(current => key(current) === key(ref)));
+    const preceding = previous.slice(0, slot).reverse().find(ref => ws.rootOrder.some(current => key(current) === key(ref)));
+    const index = following ? ws.rootOrder.findIndex(ref => key(ref) === key(following))
+      : preceding ? ws.rootOrder.findIndex(ref => key(ref) === key(preceding)) + 1 : ws.rootOrder.length;
+    ws.rootOrder.splice(index, 0, { kind: 'tab', tabId: tab.id });
+  }
+  closedLayouts = closedLayouts.filter(item => item !== layout);
+  markTabSkipDedup(tab.id);
+  historyRestoredTabs.add(tab.id);
+  const restoredId = tab.id;
+  setTimeout(() => historyRestoredTabs.delete(restoredId), 5000);
+  if (ws) {
+    await syncTabsToChromeGroup(ws, [tab.id]);
+    await syncWorkspaceChromeTabOrder(ws);
+  } else {
+    // Native restore may bring back the group from before the tab was moved.
+    await ungroupChromeTab(tab.id);
+  }
+  await saveHistory();
+  persistAndBroadcast(true);
+  return true;
 }
 
 function remapWindowEverywhere(oldId: number, newId: number, baseline: AppState): void {
@@ -184,6 +263,7 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
   const stack = history[direction];
   const entry = stack.at(-1);
   if (!entry) return { ok: false, error: '没有可撤回或重做的操作' };
+  sanitizeCloseHistory(entry);
   const operation = entry.retry ?? entry;
   const liveTabs = await chrome.tabs.query({});
   const liveById = new Map(liveTabs.map((tab) => [tab.id, tab]));
@@ -191,7 +271,7 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
   for (const node of Object.values(state.tabs)) {
     const live = liveById.get(node.tabId);
     if (!live) delete state.tabs[node.tabId];
-    else state.tabs[node.tabId] = tabFromChrome(live, node);
+    else state.tabs[node.tabId] = { ...tabFromChrome(live, node, node.workspaceId), order: node.order };
   }
   const baseline = clone(state);
   const closedBefore = await recentlyClosedTabs();
@@ -313,7 +393,8 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
     // Refresh volatile page information without replacing restored tree metadata.
     for (const live of await chrome.tabs.query({})) {
       if (live.id === undefined || !state.tabs[live.id]) continue;
-      state.tabs[live.id] = tabFromChrome(live, state.tabs[live.id]);
+      const node = state.tabs[live.id];
+      state.tabs[live.id] = { ...tabFromChrome(live, node, node.workspaceId), order: node.order };
     }
     const remainingWindows = (await chrome.windows.getAll({ windowTypes: ['normal'] })).filter(isTrackedNormalWindow);
     const remainingIds = new Set(remainingWindows.map((win) => win.id));
@@ -805,8 +886,12 @@ function removeTabFromRootOrder(ws: Workspace | undefined, tabId: number): void 
 }
 
 function appendTabToRootOrder(ws: Workspace | undefined, tabId: number): void {
-  if (!ws || !ws.rootOrder.length) return;
+  if (!ws) return;
   if (!ws.rootOrder.some((e) => e.kind === 'tab' && e.tabId === tabId)) {
+    // Preserve visible legacy/unindexed rows before appending the new root.
+    ws.rootOrder = getNormalizedRootOrder(ws).filter(
+      (e) => !(e.kind === 'tab' && e.tabId === tabId)
+    );
     ws.rootOrder.push({ kind: 'tab', tabId });
   }
 }
@@ -1528,17 +1613,21 @@ async function ensureInitialized(): Promise<void> {
       state = await loadAppState();
       let savedReturn: ExternalReturnSnapshot | undefined;
       if (chrome.storage.session) {
-        const [savedHistory, session, returnSession] = await Promise.all([
+        const [savedHistory, session, returnSession, savedClosedLayouts] = await Promise.all([
           chrome.storage.session.get(HISTORY_STORAGE_KEY),
           chrome.storage.session.get(TAB_SESSION_KEY),
           chrome.storage.session.get(EXTERNAL_RETURN_STORAGE_KEY),
+          chrome.storage.session.get(CLOSED_LAYOUT_STORAGE_KEY),
         ]);
         savedReturn = returnSession[EXTERNAL_RETURN_STORAGE_KEY] as ExternalReturnSnapshot | undefined;
         sameBrowserSession = session[TAB_SESSION_KEY] === true;
         const saved = savedHistory[HISTORY_STORAGE_KEY] as HistoryData | undefined;
         if (saved && Array.isArray(saved.undo) && Array.isArray(saved.redo)) {
           history = { undo: saved.undo.slice(-HISTORY_LIMIT), redo: saved.redo.slice(-HISTORY_LIMIT) };
+          for (const entry of [...history.undo, ...history.redo]) sanitizeCloseHistory(entry);
         }
+        const layouts = savedClosedLayouts[CLOSED_LAYOUT_STORAGE_KEY];
+        if (Array.isArray(layouts) && sameBrowserSession) closedLayouts = layouts.slice(-HISTORY_LIMIT);
       }
       await syncWithBrowser(true);
       externalTabReturn.initialize(state.tabs, savedReturn);
@@ -1890,6 +1979,8 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     return;
   }
 
+  if (await tryRestoreClosedLayout(tab)) return;
+
   // Initialization can already have recovered this tab from tabs.query().
   if (state.tabs[tab.id]) {
     persistAndBroadcast();
@@ -1955,6 +2046,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (trackedWindowIds.has(tab.windowId)) externalTabReturn.updated(tab);
   if (!(await ensureWindowTracked(tab.windowId))) return;
 
+  // Group/restore events can arrive after a later regrouping has completed.
+  if ('groupId' in changeInfo) {
+    const current = await chrome.tabs.get(tabId).catch(() => null);
+    if (!current) return;
+    tab = current;
+  }
+
+  if (await tryRestoreClosedLayout(tab)) return;
   if (await tryRestorePendingTab(tab)) return;
 
   const prev = state.tabs[tabId];
@@ -1963,7 +2062,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   let workspaceId = prev?.workspaceId ?? null;
   let parentTabId = prev?.parentTabId ?? null;
 
-  if ('groupId' in changeInfo) {
+  if ('groupId' in changeInfo && internalTabMoveDepth === 0) {
     const pendingGrouping = internalGroupingTabs.get(tabId);
     if (pendingGrouping) {
       workspaceId = pendingGrouping.workspaceId;
@@ -1982,6 +2081,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 
   const next = tabFromChrome(tab, prev, workspaceId, parentTabId);
+  // Page updates do not reorder the tree; restored placeholders may report index -1.
+  if (prev && prev.order >= 0) next.order = prev.order;
   if (urlChanged) {
     const inherited = duplicatedInheritedTags.get(tabId);
     if (inherited && next.url === inherited.url) {
@@ -2027,6 +2128,7 @@ chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
     return;
   }
 
+  const beforeClose = clone(state);
   removeTabFromTree(
     state.tabs, tabId,
     removed.workspaceId ? findWorkspaceById(removed.workspaceId) : undefined,
@@ -2034,6 +2136,7 @@ chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
   );
   subtreeClosingTabs.delete(tabId);
   persistAndBroadcast();
+  await rememberClosedLayout(beforeClose, tabId);
 });
 
 chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
@@ -3058,11 +3161,13 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       for (const id of ids) {
         const removed = state.tabs[id];
         if (!removed) continue;
+        const beforeClose = clone(state);
         removeTabFromTree(
           state.tabs, id,
           removed.workspaceId ? findWorkspaceById(removed.workspaceId) : undefined,
           !msg.includeSubtree
         );
+        await rememberClosedLayout(beforeClose, id);
       }
       persistAndBroadcast(true);
       return { ok: true };
@@ -3548,6 +3653,7 @@ function handleMessage(msg: RuntimeMessage): Promise<unknown> {
     } finally {
       if (before && label) {
         const entry = createHistoryEntry(before, state, label);
+        if (entry) sanitizeCloseHistory(entry);
         if (entry && willClose) await captureClosedSessions(entry, closedBefore);
         recordHistory(history, entry);
         await saveHistory();

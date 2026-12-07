@@ -627,6 +627,7 @@ export const App: React.FC<SidePanelAppProps> = ({
     enabled: motionEnabled,
     maxAnimatedItems: 16,
     duration: 230,
+    exitAnimation: true,
   });
 
   const hasExpandedSections = useMemo(() => {
