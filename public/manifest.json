@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TabSpace",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "极简风格的浏览器工作区、树形标签、智能分组、待办清单与久坐提醒管理扩展。",
   "permissions": [
     "tabs",

@@ -224,6 +224,8 @@ export interface AppState {
   archives: ArchivedWorkspace[];
   settings: Settings;
   history?: { undoLabel: string | null; redoLabel: string | null; busy: boolean };
+  /** Temporary return destinations for external-link visits, keyed by browser window. */
+  externalReturnTargets?: Record<number, number>;
 }
 
 export interface ToastMessage {
@@ -321,6 +323,7 @@ export type RuntimeMessage =
   | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
+  | { type: 'RETURN_FROM_EXTERNAL_TAB'; windowId: number }
   | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null; windowId?: number }
   | { type: 'CREATE_SIBLING_TAB'; sourceTabId: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }

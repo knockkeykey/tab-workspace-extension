@@ -28,7 +28,7 @@ test('edits publish immediately, persist without save, and undo/redo restore all
   const { editor, initial, writes, published } = setup();
   const next = structuredClone(initial);
   next.theme = 'dark';
-  next.dedupEnabled = false;
+  next.dedupEnabled = true;
   next.tagRules.find((rule) => rule.id === 'rule-ai-chat').enabled = true;
   next.tagRules.reverse();
   next.smartGroupRules = [];
@@ -54,7 +54,7 @@ test('rapid edits and undo stay ordered with slow persistence', async () => {
   let calls = 0;
   const { editor, initial, writes } = setup(async () => { if (++calls === 1) await blocked; });
   editor.update({ ...editor.current, theme: 'dark' });
-  editor.update({ ...editor.current, dedupEnabled: false });
+  editor.update({ ...editor.current, dedupEnabled: true });
   editor.undo();
   assert.equal(editor.current.theme, 'dark');
   assert.equal(editor.current.dedupEnabled, initial.dedupEnabled);
@@ -62,7 +62,7 @@ test('rapid edits and undo stay ordered with slow persistence', async () => {
   assert.equal(calls, 1);
   release();
   await editor.flush();
-  assert.deepEqual(writes.map((settings) => [settings.theme, settings.dedupEnabled]), [['dark', true], ['dark', false], ['dark', true]]);
+  assert.deepEqual(writes.map((settings) => [settings.theme, settings.dedupEnabled]), [['dark', false], ['dark', true], ['dark', false]]);
 });
 
 test('continuous typing is one undo step; blur or a different field starts another', async () => {
@@ -91,7 +91,7 @@ test('no-ops preserve redo, new edits clear redo, and callers cannot mutate snap
   editor.undo();
   editor.update(structuredClone(editor.current));
   assert.equal(editor.canRedo, true);
-  editor.update({ ...editor.current, dedupEnabled: false });
+  editor.update({ ...editor.current, dedupEnabled: true });
   assert.equal(editor.canRedo, false);
   await editor.flush();
 });
@@ -102,7 +102,7 @@ test('failed writes restore the last confirmed snapshot without poisoning future
   editor.update({ ...editor.current, theme: 'dark' });
   await editor.flush();
   fail = true;
-  editor.update({ ...editor.current, dedupEnabled: false });
+  editor.update({ ...editor.current, dedupEnabled: true });
   editor.update({ ...editor.current, todoReminderLeadMinutes: 30 });
   await editor.flush();
   assert.deepEqual(editor.current, writes.at(-1));
@@ -118,10 +118,10 @@ test('a later successful full snapshot recovers an earlier failed write', async 
   let calls = 0;
   const { editor, writes } = setup(async () => { if (++calls === 1) throw new Error('transient'); });
   editor.update({ ...editor.current, theme: 'dark' });
-  editor.update({ ...editor.current, dedupEnabled: false });
+  editor.update({ ...editor.current, dedupEnabled: true });
   await editor.flush();
   assert.equal(editor.current.theme, 'dark');
-  assert.equal(editor.current.dedupEnabled, false);
+  assert.equal(editor.current.dedupEnabled, true);
   assert.deepEqual(writes.at(-1), editor.current);
 });
 

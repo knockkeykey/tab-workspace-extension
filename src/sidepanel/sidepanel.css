@@ -94,8 +94,10 @@
 
 .sp-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
   flex-shrink: 0;
 }
 

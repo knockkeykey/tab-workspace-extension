@@ -781,12 +781,17 @@ export const App: React.FC = () => {
           <div className="opt-card opt-card-visible">
             <div className="opt-row">
               <div>
-                <div className="opt-row-title">重复链接自动定位</div>
-                <div className="opt-row-desc">
-                  打开已存在的链接时，自动关闭重复标签并跳转到原标签位置
+                <div className="opt-row-title" id="dedup-label">重复链接自动定位</div>
+                <div className="opt-row-desc" id="dedup-description">
+                  默认关闭。开启后，在同一窗口打开重复链接时，关闭新标签并跳转到已有页面
                 </div>
               </div>
               <button
+                type="button"
+                role="switch"
+                aria-checked={settings.dedupEnabled}
+                aria-labelledby="dedup-label"
+                aria-describedby="dedup-description"
                 className={`apple-switch ${settings.dedupEnabled ? 'on' : ''}`}
                 onClick={() => changeSettings({ ...settings, dedupEnabled: !settings.dedupEnabled })}
               />

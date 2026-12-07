@@ -234,7 +234,7 @@ const PROMO_SCENES: PromoSceneConfig[] = [
         width: 360,
         rotate: -1,
         align: 'left',
-        targetSelector: 'button[title="新建工作区或小组件"]',
+        targetSelector: '.sp-add-wrap > button',
         targetEdge: 'center',
         fallbackTip: [812, 77],
         curveSign: -1,

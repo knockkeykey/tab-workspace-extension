@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowLeftToLine,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -98,6 +99,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   const [ungroupedCollapsedByWindow, setUngroupedCollapsedByWindow] = useState<Record<string, boolean>>({});
   const [locatedTabId, setLocatedTabId] = useState<number | null>(null);
   const [locatedWorkspaceId, setLocatedWorkspaceId] = useState<string | null>(null);
+  const [pendingCreatedTabId, setPendingCreatedTabId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [smartHelpOpen, setSmartHelpOpen] = useState(false);
   const [smartBusy, setSmartBusy] = useState(false);
@@ -122,6 +124,29 @@ export const App: React.FC<SidePanelAppProps> = ({
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const historyLock = useRef(false);
   const [historyPending, setHistoryPending] = useState(false);
+  const returnLock = useRef(false);
+  const [returnPending, setReturnPending] = useState(false);
+  const returnTabId = currentWindowId === null ? undefined : state?.externalReturnTargets?.[currentWindowId];
+  const returnTab = returnTabId === undefined ? undefined : state?.tabs[returnTabId];
+  const canReturn = Boolean(returnTab && returnTab.windowId === currentWindowId && !returnTab.active);
+  const returnLabel = canReturn ? `返回：${returnTab!.title || '原标签页'}` : '暂无可返回的标签页';
+
+  const handleExternalReturn = async () => {
+    if (returnLock.current || !canReturn || currentWindowId === null) return;
+    returnLock.current = true;
+    setReturnPending(true);
+    try {
+      const result = await sendMessage<{ ok: boolean; error?: string }>({
+        type: 'RETURN_FROM_EXTERNAL_TAB', windowId: currentWindowId,
+      });
+      if (!result?.ok) showToast(result?.error || '返回未完成，请重试');
+    } catch {
+      showToast('返回未完成，请重试');
+    } finally {
+      returnLock.current = false;
+      setReturnPending(false);
+    }
+  };
 
   const handleHistory = async (type: 'UNDO' | 'REDO') => {
     if (historyLock.current || state?.history?.busy) return;
@@ -216,6 +241,14 @@ export const App: React.FC<SidePanelAppProps> = ({
       setLocatedWorkspaceId(null);
     }, 2200);
   };
+
+  useEffect(() => {
+    if (pendingCreatedTabId === null) return;
+    const tab = state?.tabs[pendingCreatedTabId];
+    if (!tab) return;
+    triggerLocateEffect(tab.tabId, tab.workspaceId, undefined, tab.windowId);
+    setPendingCreatedTabId(null);
+  }, [pendingCreatedTabId, state]);
 
   useEffect(() => {
     if (staticState) return;
@@ -598,6 +631,25 @@ export const App: React.FC<SidePanelAppProps> = ({
     }
   };
 
+  const handleCreateUngroupedTab = async (targetWindowId = effectiveActionWindowId) => {
+    setAddMenuOpen(false);
+    setSearchQuery('');
+    setUngroupedCollapsedFor(targetWindowId !== undefined ? String(targetWindowId) : 'default', false);
+    try {
+      const result = await sendMessage<{ ok: boolean; tabId?: number }>({
+        type: 'CREATE_WORKSPACE_TAB', workspaceId: null, windowId: targetWindowId,
+      });
+      if (!result?.ok || result.tabId === undefined) {
+        showToast('新建标签页失败，请重试');
+        return;
+      }
+      // State broadcasts can arrive after the message response; wait for the row.
+      setPendingCreatedTabId(result.tabId);
+    } catch {
+      showToast('新建标签页失败，请重试');
+    }
+  };
+
   const handleLocate = async () => {
     if (viewScope !== 'current') {
       setViewScope('current');
@@ -928,14 +980,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               <button
                 className="icon-btn icon-btn-sm"
                 title="在未分组中新建标签页"
-                onClick={() => {
-                  setUngroupedCollapsedFor(winKey, false);
-                  sendMessage({
-                    type: 'CREATE_WORKSPACE_TAB',
-                    workspaceId: null,
-                    windowId: targetWindowId,
-                  });
-                }}
+                onClick={() => void handleCreateUngroupedTab(targetWindowId)}
               >
                 <Plus size={14} />
               </button>
@@ -1059,16 +1104,29 @@ export const App: React.FC<SidePanelAppProps> = ({
             >
               <LocateFixed size={15} />
             </button>
+            <button
+              className="icon-btn sp-return-button"
+              title={returnLabel}
+              aria-label={returnLabel}
+              disabled={!canReturn || returnPending}
+              onClick={() => void handleExternalReturn()}
+            >
+              <ArrowLeftToLine size={15} />
+            </button>
             <div className="sp-add-wrap" ref={addMenuRef}>
               <button
                 className={`icon-btn ${showAddMenu ? 'is-active' : ''}`}
-                title="新建工作区或小组件"
+                title="新建标签页、工作区或小组件"
                 onClick={() => setAddMenuOpen((v) => !v)}
               >
                 <Plus size={16} />
               </button>
               {showAddMenu && (
                 <div className="popover-menu sp-add-menu">
+                  <button className="popover-item" onClick={() => void handleCreateUngroupedTab()}>
+                    <Plus size={13} />
+                    <span>新建标签页</span>
+                  </button>
                   <button className="popover-item" onClick={handleCreateWorkspace}>
                     <LayoutGrid size={13} />
                     <span>新建工作区</span>

@@ -171,6 +171,19 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
+      case 'RETURN_FROM_EXTERNAL_TAB': {
+        const id = state.externalReturnTargets?.[msg.windowId];
+        const target = id === undefined ? undefined : state.tabs[id];
+        if (!target || target.windowId !== msg.windowId) return { ok: false, error: '原标签页已关闭' } as T;
+        for (const tab of Object.values(state.tabs)) {
+          if (tab.windowId === msg.windowId) tab.active = tab.tabId === id;
+        }
+        delete state.externalReturnTargets![msg.windowId];
+        emitState();
+        emit({ type: 'LOCATE_TAB_EFFECT', tabId: target.tabId, workspaceId: target.workspaceId, windowId: msg.windowId });
+        return { ok: true } as T;
+      }
+
       case 'ACTIVATE_TAB': {
         for (const tab of Object.values(state.tabs)) {
           tab.active = tab.tabId === msg.tabId;
@@ -206,7 +219,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
           : undefined;
         state.tabs[id] = {
           tabId: id,
-          windowId: 1,
+          windowId: ws?.windowId ?? msg.windowId ?? 1,
           workspaceId: msg.workspaceId,
           parentTabId: null,
           order: Object.keys(state.tabs).length,
@@ -230,7 +243,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
           ws.rootOrder.push({ kind: 'tab', tabId: id });
         }
         emitState();
-        return { ok: true } as T;
+        return { ok: true, tabId: id } as T;
       }
 
       case 'CREATE_SIBLING_TAB':

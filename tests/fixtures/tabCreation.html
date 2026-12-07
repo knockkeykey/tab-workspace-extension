@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 新建标签验收（模拟数据）</title>
+    <style>body { margin: 0; } #root { width: 420px; height: 600px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoState } from '/src/demo/demoData';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { setMockRuntime } from '/src/shared/runtime';
+      const state = createDemoState();
+      const sampleTab = Object.values(state.tabs)[0];
+      const sampleWorkspace = state.workspaces[0];
+      state.windows = [{ windowId: 1, order: 0 }, { windowId: 2, order: 1 }];
+      state.workspaces = [];
+      state.widgets = [];
+      state.panelOrder = [];
+      state.tabs = {};
+      for (let i = 0; i < 8; i++) {
+        const tabId = 100 + i;
+        const workspaceId = `ws-${i}`;
+        state.workspaces.push({ ...sampleWorkspace, id: workspaceId, name: `测试工作区 ${i + 1}`,
+          windowId: 1, collapsed: false, activeTab: 'tree', todos: [], dividers: [],
+          rootOrder: [{ kind: 'tab', tabId }] });
+        state.tabs[tabId] = { ...sampleTab, tabId, windowId: 1, workspaceId, parentTabId: null,
+          title: `已有标签 ${i + 1}`, order: i, active: i === 0, audible: false,
+          autoTag: null, manualTag: null, createdFrom: undefined };
+      }
+      window.chrome = { windows: { getCurrent: async () => ({ id: 1, incognito: false }) } };
+      const controller = createDemoRuntime(state);
+      window.creationReview = { controller, messages: [], delay: 250, fail: false, latestTabId: null };
+      setMockRuntime({
+        subscribeEvents(handler) {
+          return controller.bridge.subscribeEvents(event => {
+            setTimeout(() => handler(event), window.creationReview.delay);
+          });
+        },
+        async sendMessage(message) {
+          window.creationReview.messages.push(message);
+          if (message.type === 'CREATE_WORKSPACE_TAB' && window.creationReview.fail) return { ok: false };
+          const result = await controller.bridge.sendMessage(message);
+          if (message.type === 'CREATE_WORKSPACE_TAB') window.creationReview.latestTabId = result.tabId;
+          return result;
+        },
+      });
+      createRoot(document.getElementById('root')).render(React.createElement(App));
+    </script>
+  </body>
+</html>

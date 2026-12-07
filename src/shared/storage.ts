@@ -96,7 +96,7 @@ export function createDefaultSettings(): Settings {
     autoHideSidePanelOnFullscreen: true,
     smartGroupEnabled: false,
     smartGroupThreshold: 2,
-    dedupEnabled: true,
+    dedupEnabled: false,
     dedupNormalizeUrl: true,
     todoReminderEnabled: true,
     todoReminderLeadMinutes: 15,

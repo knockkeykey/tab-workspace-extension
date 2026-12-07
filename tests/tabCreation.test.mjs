@@ -15,27 +15,36 @@ const { outputFiles } = await build({
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
 
-function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fail = false } = {}) {
+function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fail = false, inheritedGroup = false } = {}) {
   let onCreated;
+  let onUpdated;
   const calls = [];
+  const timers = [];
   const event = { addListener() {} };
   const api = new Proxy({}, { get: (_, key) => String(key).startsWith('on') ? event : async () => undefined });
   let created;
   const chrome = { runtime: api, windows: api, alarms: api, notifications: api, sidePanel: api,
     storage: { local: { set: async () => {} } },
-    tabs: { ...api, onCreated: { addListener(fn) { onCreated = fn; } }, onUpdated: event,
+    tabs: { ...api, onCreated: { addListener(fn) { onCreated = fn; } }, onUpdated: { addListener(fn) { onUpdated = fn; } },
       onRemoved: event, onActivated: event, onMoved: event, onAttached: event, onDetached: event,
       query: async () => [{ id: 1, index: 4 }, { id: 2, index: 5 }, { id: 3, index: 6 }],
       create: async props => {
         calls.push(props);
         if (fail) throw new Error('creation refused');
-        created = { id: 10, windowId: 1, index: props.index, url: 'chrome://newtab/', title: '新标签页', groupId: -1 };
+        created = { id: 10, windowId: props.windowId ?? 1, index: props.index ?? 7, url: 'chrome://newtab/', title: '新标签页', groupId: -1 };
         if (eventTiming === 'before') await onCreated(created);
         return created;
-      }, group: async () => 7 },
+      }, group: async () => 7,
+      ungroup: async id => {
+        calls.push({ ungroup: id });
+        // Chrome's create snapshot can precede its inherited group update.
+        if (inheritedGroup) await onUpdated(id, { groupId: 7 }, { ...created, groupId: 7 });
+        await onUpdated(id, { groupId: -1 }, { ...created, groupId: -1 });
+      } },
     tabGroups: { ...api, onCreated: event, onUpdated: event, onRemoved: event, onMoved: event },
   };
-  const context = vm.createContext({ chrome, console, URL, setTimeout: () => 1, clearTimeout() {} });
+  const context = vm.createContext({ chrome, console, URL,
+    setTimeout(fn, delay) { timers.push({ fn, delay }); return timers.length; }, clearTimeout() {} });
   vm.runInContext(outputFiles[0].text, context);
   const h = context.harness;
   const state = h.initial();
@@ -47,7 +56,9 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
     rootOrder: [{ kind: 'tab', tabId: nested ? 3 : 1 }, { kind: 'divider', id: 'divider' }] }] : [];
   state.widgets = []; state.panelOrder = [];
   h.setState(state);
-  return { h, calls, lateEvent: () => onCreated(created) };
+  return { h, calls, lateEvent: () => onCreated(created),
+    finishGrouping: () => timers.filter(timer => timer.delay === 400).forEach(timer => timer.fn()),
+    inheritedUpdate: () => onUpdated(10, { groupId: 7 }, { ...created, groupId: 7 }) };
 }
 
 for (const workspaceId of ['ws', null]) for (const nested of [false, true]) for (const eventTiming of ['before', 'after']) {
@@ -80,4 +91,32 @@ test('missing source and refused browser creation do not create a tree entry', a
   assert.equal((await h.message({ type: 'CREATE_SIBLING_TAB', sourceTabId: 99 })).ok, false);
   assert.equal((await h.message({ type: 'CREATE_SIBLING_TAB', sourceTabId: 1 })).ok, false);
   assert.equal(h.state.tabs[10], undefined);
+});
+
+for (const eventTiming of ['before', 'after']) {
+  test(`explicit ungrouped creation removes browser grouping and ignores queued inherited group updates (${eventTiming})`, async () => {
+    const { h, calls, lateEvent, inheritedUpdate, finishGrouping } = setup({ eventTiming, inheritedGroup: true });
+    const result = await h.message({ type: 'CREATE_WORKSPACE_TAB', workspaceId: null, windowId: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(result.tabId, 10);
+    if (eventTiming === 'after') await lateEvent();
+    await inheritedUpdate();
+    assert.equal(h.state.tabs[10].workspaceId, null);
+    assert.ok(calls.some(call => call.ungroup === 10), 'ungroup even when the create snapshot reports no group');
+    assert.equal(h.state.tabs[10].parentTabId, null);
+    assert.equal(h.state.tabs[10].windowId, 1);
+    assert.ok(!h.state.workspaces[0].rootOrder.some(entry => entry.tabId === 10));
+    finishGrouping();
+    await inheritedUpdate();
+    assert.equal(h.state.tabs[10].workspaceId, 'ws', 'later manual browser grouping still takes effect');
+  });
+}
+
+test('workspace creation still appends a root tab to the requested workspace', async () => {
+  const { h } = setup();
+  const result = await h.message({ type: 'CREATE_WORKSPACE_TAB', workspaceId: 'ws', windowId: 1 });
+  assert.equal(result.ok, true);
+  assert.equal(h.state.tabs[10].workspaceId, 'ws');
+  assert.equal(h.state.tabs[10].parentTabId, null);
+  assert.ok(h.state.workspaces[0].rootOrder.some(entry => entry.tabId === 10));
 });
