@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  SmilePlus,
   Tag,
   Volume2,
   VolumeX,
@@ -15,9 +16,11 @@ import {
 } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
 import { getEffectiveTag } from '../../shared/tagEngine';
+import { getTagEmojiLabel, isValidTagEmojiId } from '../../shared/tagEmojis';
 import type { TreeTabItem, WorkspaceTreeRow } from '../../shared/tree';
 import type { TabNode, TagTone, WorkspaceDivider, WorkspaceRootEntry } from '../../shared/types';
 import { TabPopover } from './TabPopover';
+import { TagEmojiIcon, TagEmojiPickerPanel } from './TagEmojiPicker';
 import { useTreeRemovalMotion } from './useTreeRemovalMotion';
 
 // Share the rendered geometry with all drag hit areas and insertion indicators.
@@ -50,6 +53,7 @@ interface TabTreeProps {
   forceExpanded?: boolean;
   motionEnabled?: boolean;
   inlineActionsTabId?: number;
+  recentTagEmojis?: string[];
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
   onDragStartDivider?: (workspaceId: string, dividerId: string) => void;
@@ -90,6 +94,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
   forceExpanded = false,
   motionEnabled = true,
   inlineActionsTabId,
+  recentTagEmojis,
   onDragStartTab,
   onDragEndTab,
   onDragStartDivider,
@@ -101,11 +106,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
   const [editingTagTabId, setEditingTagTabId] = useState<number | null>(null);
   const [tagInput, setTagInput] = useState('');
   const [tagTone, setTagTone] = useState<TagTone>('medium');
+  const [tagEmojiDraft, setTagEmojiDraft] = useState<string | null>(null);
+  const [tagEditorEmojiOpen, setTagEditorEmojiOpen] = useState(false);
+  const [emojiPickerTabId, setEmojiPickerTabId] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState>(null);
   const [editingDividerId, setEditingDividerId] = useState<string | null>(null);
   const [dividerDraft, setDividerDraft] = useState('');
   const [menuTabId, setMenuTabId] = useState<number | null>(null);
-  const [menuAutoFocus, setMenuAutoFocus] = useState(true);
   const closeMenu = useCallback(() => setMenuTabId(null), []);
   const [popoverAnchor, setPopoverAnchor] = useState<HTMLButtonElement | null>(null);
 
@@ -207,21 +214,53 @@ export const TabTree: React.FC<TabTreeProps> = ({
     draggedDivider !== null &&
     draggedDivider.workspaceId === workspaceId;
 
-  const openTagEditor = (tabId: number, currentLabel: string, currentTone: TagTone) => {
+  const openTagEditor = (
+    tabId: number,
+    currentLabel: string,
+    currentTone: TagTone,
+    currentEmoji: string | null = null
+  ) => {
     setMenuTabId(null);
+    setEmojiPickerTabId(null);
     setEditingTagTabId(tabId);
     setTagInput(currentLabel);
     setTagTone(currentTone);
+    setTagEmojiDraft(currentEmoji);
+    setTagEditorEmojiOpen(false);
   };
 
-  const saveTag = async (tabId: number) => {
+  const openEmojiPicker = (tabId: number, anchor: HTMLButtonElement) => {
+    setMenuTabId(null);
+    setEditingTagTabId(null);
+    setPopoverAnchor(anchor);
+    setEmojiPickerTabId((current) => (current === tabId ? null : tabId));
+  };
+
+  const selectTabEmoji = async (tabId: number, emoji: string | null) => {
+    setEmojiPickerTabId(null);
+    await sendMessage({
+      type: 'SET_TAB_EMOJI',
+      tabId,
+      emoji,
+    });
+  };
+
+  const saveTag = async (tabId: number, initialEmoji: string | null = null) => {
     const label = tagInput.trim();
     await sendMessage({
       type: 'SET_TAB_TAG',
       tabId,
       tag: label ? { label, tone: tagTone } : null,
     });
+    if (tagEmojiDraft !== initialEmoji) {
+      await sendMessage({
+        type: 'SET_TAB_EMOJI',
+        tabId,
+        emoji: tagEmojiDraft,
+      });
+    }
     setEditingTagTabId(null);
+    setTagEditorEmojiOpen(false);
   };
 
   const startEditDivider = (divider: WorkspaceDivider) => {
@@ -492,13 +531,16 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const ancestors = [...parentAncestors, node];
     const hasChildren = children.length > 0;
     const tag = getEffectiveTag(node);
+    const activeEmoji = node.tagEmoji && isValidTagEmojiId(node.tagEmoji) ? node.tagEmoji : null;
     const isLocated = locatedTabId === node.tabId;
     const isEditingTag = editingTagTabId === node.tabId;
+    const isPickingEmoji = emojiPickerTabId === node.tabId;
     const isMenuOpen = menuTabId === node.tabId;
     const previewLabel = tagInput.trim();
     const displayedTag = isEditingTag
-      ? (previewLabel ? { label: previewLabel, tone: tagTone } : node.autoTag)
+      ? (previewLabel ? { label: previewLabel, tone: tagTone } : node.domainTag ?? node.autoTag)
       : tag;
+    const displayedEmoji = isEditingTag ? tagEmojiDraft : activeEmoji;
     const sourceTitle = node.createdFrom
       ? visibleNodes.get(node.createdFrom.tabId)?.title || node.createdFrom.title
       : null;
@@ -728,13 +770,42 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </span>
           )}
 
-          {displayedTag && (
-            <span className="tab-tag-wrap">
-              <span className="tag-pill" data-tone={displayedTag.tone} title={displayedTag.label}>
-                {displayedTag.label}
+          {displayedTag ? (
+            <span className={`tab-tag-wrap ${displayedEmoji ? 'has-emoji' : ''}`}>
+              <span className={`tag-pill ${displayedEmoji ? 'has-emoji' : ''}`} data-tone={displayedTag.tone} title={displayedTag.label}>
+                {displayedEmoji && (
+                  <button
+                    type="button"
+                    className="tag-pill-emoji-btn"
+                    title={`表情：${getTagEmojiLabel(displayedEmoji)}（点击更换或清除）`}
+                    aria-label={`更换标签表情 ${getTagEmojiLabel(displayedEmoji)}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEmojiPicker(node.tabId, e.currentTarget);
+                    }}
+                  >
+                    <TagEmojiIcon emojiId={displayedEmoji} size={13} />
+                  </button>
+                )}
+                <span className="tag-pill-text">{displayedTag.label}</span>
               </span>
             </span>
-          )}
+          ) : displayedEmoji ? (
+            <span className="tab-tag-wrap tab-tag-wrap-emoji-only">
+              <button
+                type="button"
+                className="tab-emoji-only"
+                title={`表情：${getTagEmojiLabel(displayedEmoji)}（点击更换或清除）`}
+                aria-label={`更换标签表情 ${getTagEmojiLabel(displayedEmoji)}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEmojiPicker(node.tabId, e.currentTarget);
+                }}
+              >
+                <TagEmojiIcon emojiId={displayedEmoji} size={15} />
+              </button>
+            </span>
+          ) : null}
 
           <div className="tab-hover-actions" onClick={(e) => e.stopPropagation()} onDragStart={(e) => e.preventDefault()}>
             {inlineActionsTabId === node.tabId ? <>
@@ -750,7 +821,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 onClick={(e) => {
                   setMenuTabId(null);
                   setPopoverAnchor(e.currentTarget);
-                  openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium');
+                  openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium', activeEmoji);
                 }}>
                 <Tag size={12} />
               </button>
@@ -760,17 +831,11 @@ export const TabTree: React.FC<TabTreeProps> = ({
               aria-label="更多操作"
               aria-haspopup="menu"
               aria-expanded={isMenuOpen}
-              onMouseEnter={(e) => {
-                if (editingTagTabId !== null || draggedTabId !== null || draggedDivider !== null) return;
-                setMenuAutoFocus(false);
-                setPopoverAnchor(e.currentTarget);
-                setMenuTabId(node.tabId);
-              }}
               onClick={(e) => {
-                setMenuAutoFocus(true);
                 setPopoverAnchor(e.currentTarget);
                 setEditingTagTabId(null);
-                setMenuTabId(node.tabId);
+                setEmojiPickerTabId(null);
+                setMenuTabId(current => current === node.tabId ? null : node.tabId);
               }}
             >
               <MoreHorizontal size={14} />
@@ -793,7 +858,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
 
           {isMenuOpen && popoverAnchor && (
             <TabPopover anchor={popoverAnchor} role="menu" label="标签页操作"
-              hoverMenu autoFocus={menuAutoFocus} onClose={closeMenu}>
+              actionMenu onClose={closeMenu}>
               <button className="popover-item" role="menuitem" aria-keyshortcuts="S" onClick={() => {
                 setMenuTabId(null);
                 popoverAnchor.focus();
@@ -810,8 +875,13 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 sendMessage({ type: 'DUPLICATE_TAB', tabId: node.tabId });
               }}><Copy size={12} />复制副本<kbd className="tab-menu-shortcut" aria-hidden="true">D</kbd></button>
               <button className="popover-item" role="menuitem" aria-keyshortcuts="T" onClick={() =>
-                openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium')
+                openTagEditor(node.tabId, tag?.label ?? '', tag?.tone ?? 'medium', activeEmoji)
               }><Tag size={12} />手动设置标签<kbd className="tab-menu-shortcut" aria-hidden="true">T</kbd></button>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="E" onClick={() => {
+                setMenuTabId(null);
+                setEditingTagTabId(null);
+                setEmojiPickerTabId(node.tabId);
+              }}><SmilePlus size={12} />{activeEmoji ? '更换标签表情' : '添加标签表情'}<kbd className="tab-menu-shortcut" aria-hidden="true">E</kbd></button>
               <div className="popover-divider" role="separator" />
               <button className="popover-item danger" role="menuitem" aria-keyshortcuts="X" onClick={(e) => {
                 setMenuTabId(null);
@@ -824,26 +894,72 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </TabPopover>
           )}
 
+          {isPickingEmoji && popoverAnchor && (
+            <TabPopover
+              anchor={popoverAnchor}
+              className="emoji-picker-popover"
+              role="dialog"
+              label="选择标签表情"
+              onClose={() => setEmojiPickerTabId(null)}
+            >
+              <TagEmojiPickerPanel
+                selectedEmoji={activeEmoji}
+                recentEmojis={recentTagEmojis}
+                onSelect={(emoji) => selectTabEmoji(node.tabId, emoji)}
+              />
+            </TabPopover>
+          )}
+
           {isEditingTag && popoverAnchor && (
             <TabPopover
               anchor={popoverAnchor}
               className="tag-editor"
               role="dialog"
               label="设置标签"
-              onClose={() => setEditingTagTabId(null)}
+              onClose={() => {
+                setEditingTagTabId(null);
+                setTagEditorEmojiOpen(false);
+              }}
             >
-              <input
-                className="tag-input"
-                aria-label="标签名称"
-                autoFocus
-                placeholder="输入标签名（留空恢复自动）"
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') saveTag(node.tabId);
-                  if (e.key === 'Escape') setEditingTagTabId(null);
-                }}
-              />
+              {node.domainTag && <p className="domain-tag-hint">此页沿用域名标签「{node.domainTag.label}」。这里仅修改当前标签页；域名标签可在设置中管理。</p>}
+              <div className="tag-input-row">
+                <button
+                  type="button"
+                  className={`tag-editor-emoji-btn ${tagEmojiDraft ? 'has-emoji' : ''} ${tagEditorEmojiOpen ? 'open' : ''}`}
+                  title={tagEmojiDraft ? `已选表情：${getTagEmojiLabel(tagEmojiDraft)}（点击更换）` : '添加标签表情'}
+                  aria-label="选择标签表情"
+                  aria-expanded={tagEditorEmojiOpen}
+                  onClick={() => setTagEditorEmojiOpen((open) => !open)}
+                >
+                  {tagEmojiDraft ? <TagEmojiIcon emojiId={tagEmojiDraft} size={18} /> : <SmilePlus size={15} />}
+                </button>
+                <input
+                  className="tag-input"
+                  aria-label="标签名称"
+                  autoFocus
+                  placeholder="输入标签名（留空恢复自动）"
+                  value={tagInput}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') saveTag(node.tabId, activeEmoji);
+                    if (e.key === 'Escape') {
+                      setEditingTagTabId(null);
+                      setTagEditorEmojiOpen(false);
+                    }
+                  }}
+                />
+              </div>
+              {tagEditorEmojiOpen && (
+                <TagEmojiPickerPanel
+                  compact
+                  selectedEmoji={tagEmojiDraft}
+                  recentEmojis={recentTagEmojis}
+                  onSelect={(emoji) => {
+                    setTagEmojiDraft(emoji);
+                    setTagEditorEmojiOpen(false);
+                  }}
+                />
+              )}
               <div className="tone-row" role="group" aria-label="标签色阶">
                 {TONES.map((t) => (
                   <button
@@ -863,6 +979,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
                   onClick={() => {
                     sendMessage({ type: 'SET_TAB_TAG', tabId: node.tabId, tag: null });
                     setEditingTagTabId(null);
+                    setTagEditorEmojiOpen(false);
                   }}
                 >
                   清除手动
@@ -870,13 +987,16 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 <div className="tag-editor-actions">
                   <button
                     className="btn-ghost-xs"
-                    onClick={() => setEditingTagTabId(null)}
+                    onClick={() => {
+                      setEditingTagTabId(null);
+                      setTagEditorEmojiOpen(false);
+                    }}
                   >
                     取消
                   </button>
                   <button
                     className="btn-primary-xs"
-                    onClick={() => saveTag(node.tabId)}
+                    onClick={() => saveTag(node.tabId, activeEmoji)}
                   >
                     确定
                   </button>

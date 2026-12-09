@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
-  ArrowLeftToLine,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -25,6 +24,7 @@ import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
 import type { SmartOrganizeGroup } from '../shared/smartOrganize';
 import { SmartOrganizeDialog } from './components/SmartOrganizeDialog';
+import { DomainTagReminder } from './components/DomainTagReminder';
 import { applyTheme } from '../shared/theme';
 import { buildTabTree } from '../shared/tree';
 import type {
@@ -45,6 +45,7 @@ import {
 import { playSedentaryChime, SedentaryWidget } from './components/SedentaryWidget';
 import { QuickDropDock } from './components/QuickDropDock';
 import { PlayingTabsButton } from './components/PlayingTabsButton';
+import { RecentTabsButton } from './components/RecentTabsButton';
 import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
@@ -133,29 +134,6 @@ export const App: React.FC<SidePanelAppProps> = ({
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const historyLock = useRef(false);
   const [historyPending, setHistoryPending] = useState(false);
-  const returnLock = useRef(false);
-  const [returnPending, setReturnPending] = useState(false);
-  const returnTabId = currentWindowId === null ? undefined : state?.externalReturnTargets?.[currentWindowId];
-  const returnTab = returnTabId === undefined ? undefined : state?.tabs[returnTabId];
-  const canReturn = Boolean(returnTab && returnTab.windowId === currentWindowId && !returnTab.active);
-  const returnLabel = canReturn ? `返回：${returnTab!.title || '原标签页'}` : '暂无可返回的标签页';
-
-  const handleExternalReturn = async () => {
-    if (returnLock.current || !canReturn || currentWindowId === null) return;
-    returnLock.current = true;
-    setReturnPending(true);
-    try {
-      const result = await sendMessage<{ ok: boolean; error?: string }>({
-        type: 'RETURN_FROM_EXTERNAL_TAB', windowId: currentWindowId,
-      });
-      if (!result?.ok) showToast(result?.error || '返回未完成，请重试');
-    } catch {
-      showToast('返回未完成，请重试');
-    } finally {
-      returnLock.current = false;
-      setReturnPending(false);
-    }
-  };
 
   const handleHistory = async (type: 'UNDO' | 'REDO') => {
     if (historyLock.current || state?.history?.busy) return;
@@ -959,6 +937,7 @@ export const App: React.FC<SidePanelAppProps> = ({
         draggedPanelItem={draggedPanelItem}
         panelDropPosition={dropPos}
         canDragWorkspace={!isSearching}
+        recentTagEmojis={state?.recentTagEmojis}
         forceExpanded={isSearching}
         hideDividers={isSearching}
         forceActiveTab={entry.forceActiveTab}
@@ -994,6 +973,8 @@ export const App: React.FC<SidePanelAppProps> = ({
           );
         }}
         onDropPanelItem={handleDropPanelItem}
+        hasDeepSeekKey={Boolean(state?.settings.deepseekApiKey?.trim())}
+        onOpenAiSettings={() => openExtensionPage('options.html#ai-organize')}
         onShowToast={showToast}
       />
     );
@@ -1090,6 +1071,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               draggedTabId={draggedTabId}
               forceExpanded={isSearching}
               motionEnabled={motionEnabled}
+              recentTagEmojis={state?.recentTagEmojis}
               onDragStartTab={startTabDrag}
               onDragEndTab={clearTabDrag}
             />
@@ -1182,15 +1164,13 @@ export const App: React.FC<SidePanelAppProps> = ({
             >
               <LocateFixed size={15} />
             </button>
-            <button
-              className="icon-btn sp-return-button"
-              title={returnLabel}
-              aria-label={returnLabel}
-              disabled={!canReturn || returnPending}
-              onClick={() => void handleExternalReturn()}
-            >
-              <ArrowLeftToLine size={15} />
-            </button>
+            <RecentTabsButton
+              recentTabIds={currentWindowId === null ? undefined : state?.recentReturnTabs?.[currentWindowId]}
+              tabs={state?.tabs}
+              workspaces={state?.workspaces}
+              currentWindowId={currentWindowId}
+              onShowToast={showToast}
+            />
             <div className="sp-add-wrap" ref={addMenuRef}>
               <button
                 className={`icon-btn ${showAddMenu ? 'is-active' : ''}`}
@@ -1300,6 +1280,8 @@ export const App: React.FC<SidePanelAppProps> = ({
 
       <div className="sp-body-row">
         <main className="sp-content" ref={contentRef}>
+        {!isSearching && state && <DomainTagReminder state={state} windowId={currentWindowId}
+          onSaved={() => showToast('域名标签已保存，以后访问自动沿用')} />}
         {!isSearching && state && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页

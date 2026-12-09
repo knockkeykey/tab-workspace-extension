@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>TabSpace 返回原标签页验收（模拟数据）</title>
+    <title>TabSpace 返回最近标签页验收（模拟数据）</title>
     <style>body { margin: 0; } #root { width: 420px; height: 660px; }</style>
   </head>
   <body>
@@ -20,12 +20,12 @@
       const sample = Object.values(state.tabs)[0];
       state.windows = [{ windowId: 1, order: 0 }, { windowId: 2, order: 1 }];
       state.workspaces = []; state.widgets = []; state.panelOrder = [];
-      state.externalReturnTargets = {};
+      state.recentReturnTabs = {};
       state.tabs = Object.fromEntries([
-        [1, 1, '原来的工作页面'], [2, 1, '从微信打开的页面'], [3, 2, '另一个窗口的页面'],
+        [1, 1, '原来的工作页面'], [2, 1, 'API Key 控制台'], [4, 1, '文档参考页'], [3, 2, '另一个窗口的页面'],
       ].map(([tabId, windowId, title], order) => [tabId, {
         ...sample, tabId, windowId, title, order, parentTabId: null, workspaceId: null,
-        active: tabId !== 1, audible: tabId === 2, muted: false,
+        active: tabId === 2 || tabId === 3, audible: tabId === 2, muted: false,
         autoTag: null, manualTag: null, favIconUrl: undefined,
         url: `https://example.test/${tabId}`,
       }]));
@@ -34,16 +34,16 @@
       const messages = [];
       window.returnReview = {
         controller, messages, fail: false,
-        setTarget(id = 1) {
+        setTargets(ids = [1]) {
           const next = controller.getState();
-          next.tabs[1].active = false; next.tabs[2].active = true;
-          next.externalReturnTargets = id === null ? {} : { 1: id };
+          next.tabs[1].active = false; next.tabs[2].active = true; next.tabs[4].active = false;
+          next.recentReturnTabs = ids && ids.length ? { 1: ids } : {};
           controller.resetState(next);
         },
       };
       setMockRuntime({ ...controller.bridge, sendMessage: async message => {
         messages.push(message);
-        if (message.type === 'RETURN_FROM_EXTERNAL_TAB' && window.returnReview.fail) {
+        if (message.type === 'RETURN_TO_RECENT_TAB' && window.returnReview.fail) {
           return { ok: false, error: '返回未完成，请重试' };
         }
         return controller.bridge.sendMessage(message);

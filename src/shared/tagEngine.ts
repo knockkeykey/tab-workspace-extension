@@ -280,6 +280,7 @@ export function getCandidateDomRules(
 export function getEffectiveTag(tab: {
   manualTag: TagBadge | null;
   autoTag: TagBadge | null;
+  domainTag?: TagBadge | null;
 }): TagBadge | null {
-  return tab.manualTag ?? tab.autoTag;
+  return tab.manualTag ?? tab.domainTag ?? tab.autoTag;
 }

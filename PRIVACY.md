@@ -1,6 +1,6 @@
 # TabSpace 隐私政策 / Privacy Policy
 
-最后更新 / Last updated: 2026-12-03
+最后更新 / Last updated: 2026-12-09
 
 ## 1. 用途 / Purpose
 
@@ -16,10 +16,13 @@ TabSpace 会通过 Chrome 扩展 API 在本机读取、使用或保存以下数�
 - 工作区、归档、标签规则、快捷链接、待办内容、提醒设置和界面偏好，用于保存你的配置。
 - 匹配已启用网页内容规则的页面文字，用于识别标签。规则包括默认启用的 ONES 类型识别规则，也包括你自行配置的规则。网页文字在内存中匹配；扩展保存匹配后的标签结果，不保存原始网页文字。
 - 页面路由和全屏状态，用于更新标签信息，以及在启用相应设置时自动收起侧边栏。
+- 常用网站标签提醒开启后，仅在本机记录域名、最近 7 天用于判断访问频率的时间和你的标签、暂停或不再提醒选择；不读取已有浏览历史，此提醒功能不向 AI 或服务器发送记录。关闭提醒后停止新增统计，已命名或不再提醒的域名也停止统计。
 
 TabSpace locally reads, uses, or stores tab URLs, titles, favicon information, window/group relationships, workspaces, archives, tagging rules, quick links, to-do content, reminder settings, and preferences. These support tab display, tagging, deduplication, session restoration, and your workspace configuration.
 
 Enabled DOM rules inspect page text locally, including the ONES type rules enabled by default and rules you configure. Raw page text is matched in memory and is not saved; resulting tags may be saved. Page route and fullscreen events support tab updates and automatic side-panel hiding when enabled.
+
+When frequent-site tagging reminders are enabled, domain names, visit times needed for the rolling seven-day threshold, and your label or reminder choices are stored locally. This feature does not read existing browser history or send records to AI or servers. Collection stops when reminders are disabled or a domain is labeled or ignored.
 
 ## 3. 存储、传输与分享 / Storage, transmission, and sharing
 
@@ -36,6 +39,7 @@ Opening links or restoring tabs causes Chrome to visit the corresponding website
 | 权限 / Permission | 用途 / Use |
 | --- | --- |
 | `tabs`, `tabGroups` | 读取标签信息，管理标签、窗口中的标签关系及分组，进行去重与归档恢复。Read and manage tabs and tab groups for workspace organization, deduplication, and restoration. |
+| `webNavigation` | 区分主动打开网页与刷新、恢复、前进后退、自动跳转，用于本机常用域名标签提醒。Distinguish deliberate page visits from reloads, restoration, history traversal, and automatic redirects for local frequent-domain tagging reminders. |
 | `sidePanel` | 显示侧边栏工作区。Display the workspace side panel. |
 | `storage` | 保存本机配置与工作区数据。Store local settings and workspace data. |
 | `alarms`, `notifications` | 调度并显示待办、倒计时和休息提醒。Schedule and display task, countdown, and break reminders. |

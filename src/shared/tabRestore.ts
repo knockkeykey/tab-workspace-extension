@@ -13,9 +13,18 @@ export function restoreWorkspaceTabs(
     const saved = [...(ws.recoveryTabs ?? []), ...Object.values(state.tabs)
       .filter(tab => tab.workspaceId === ws.id)];
     if (!saved.length) continue;
-    const candidates = liveTabs.filter(tab => tab.id !== undefined && !claimed.has(tab.id) &&
-      tab.windowId === ws.windowId && ((ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) ||
-        tab.groupId === undefined || tab.groupId === -1))
+    const candidates = liveTabs.filter(tab => {
+      if (tab.id === undefined || claimed.has(tab.id) || tab.windowId !== ws.windowId) return false;
+      const ungrouped = tab.groupId === undefined || tab.groupId === -1;
+      const previous = state.tabs[tab.id];
+      // URL matching is only a recovery fallback. Never let a workspace claim
+      // an existing ungrouped tab, even when a pending record has the same URL.
+      // After a browser restart, verify the URL too because tab IDs can be reused.
+      const knownUngrouped = previous?.workspaceId === null && previous.windowId === tab.windowId &&
+        (sameBrowserSession || previous.url === (tab.url || tab.pendingUrl));
+      if (ungrouped && knownUngrouped) return false;
+      return (ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) || ungrouped;
+    })
       .sort((a, b) => a.index - b.index || a.id! - b.id!);
 
     // Temporary negative IDs prevent reused/swapped browser IDs from rewriting

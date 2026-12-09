@@ -3,24 +3,38 @@ import {
   Archive,
   ArrowRightLeft,
   ChevronRight,
+  Clock,
+  Eraser,
+  Globe,
   LayoutGrid,
   MoreHorizontal,
   Pencil,
   Plus,
   SeparatorHorizontal,
   Sparkles,
+  Tag,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { WORKSPACE_COLORS } from '../../shared/colors';
 import { Collapsible } from '../../shared/Collapsible';
 import { usePresence } from '../../shared/motion';
 import { sendMessage } from '../../shared/runtime';
 import { buildWorkspaceRootRows } from '../../shared/tree';
-import type { PanelItemRef, TabNode, Workspace } from '../../shared/types';
+import type {
+  AiOrganizeSection,
+  PanelItemRef,
+  TabNode,
+  Workspace,
+  WorkspaceCleanupPlan,
+  WorkspaceOrganizeMode,
+} from '../../shared/types';
 import { isSamePanelItem } from '../../shared/widgets';
+import { AiOrganizePreviewDialog } from './AiOrganizePreviewDialog';
 import { TabTree } from './TabTree';
 import { TodoList } from './TodoList';
 import { PANEL_ITEM_MIME, parsePanelItem, serializePanelItem } from './WidgetCard';
+import { WorkspaceCleanupDialog } from './WorkspaceCleanupDialog';
 
 interface WorkspaceCardProps {
   workspace: Workspace;
@@ -45,6 +59,7 @@ interface WorkspaceCardProps {
   forceActiveTab?: 'tree' | 'todos';
   forceMenuOpen?: boolean;
   inlineActionsTabId?: number;
+  recentTagEmojis?: string[];
   onMoveToCurrentWindow?: () => void;
   onDragStartTab: (tabId: number) => void;
   onDragEndTab: () => void;
@@ -59,6 +74,8 @@ interface WorkspaceCardProps {
     target: PanelItemRef,
     position: 'before' | 'after'
   ) => void;
+  hasDeepSeekKey?: boolean;
+  onOpenAiSettings?: () => void;
   onShowToast: (text: string) => void;
 }
 
@@ -85,6 +102,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   forceActiveTab,
   forceMenuOpen = false,
   inlineActionsTabId,
+  recentTagEmojis,
   onMoveToCurrentWindow,
   onDragStartTab,
   onDragEndTab,
@@ -95,11 +113,22 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   onDragOverPanelItem,
   onDragLeavePanelItem,
   onDropPanelItem,
+  hasDeepSeekKey = false,
+  onOpenAiSettings,
   onShowToast,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [organizeMenuOpen, setOrganizeMenuOpen] = useState(false);
+  const [cleanupPlan, setCleanupPlan] = useState<WorkspaceCleanupPlan | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiApplying, setAiApplying] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiSections, setAiSections] = useState<AiOrganizeSection[] | null>(null);
   const [confirmDissolve, setConfirmDissolve] = useState(false);
   const menuPresence = usePresence(menuOpen || forceMenuOpen, 120);
+  const organizeMenuPresence = usePresence(organizeMenuOpen, 120);
   const dissolvePresence = usePresence(confirmDissolve, 130);
   const [dissolveCloseTabs, setDissolveCloseTabs] = useState(true);
   const [dissolveBusy, setDissolveBusy] = useState(false);
@@ -116,15 +145,16 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   }, [workspace.name]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !organizeMenuOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
+        setOrganizeMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [menuOpen]);
+  }, [menuOpen, organizeMenuOpen]);
 
   const rows = buildWorkspaceRootRows(
     tabs,
@@ -140,7 +170,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     });
   };
 
-  const handleQuickOrganize = async () => {
+  const handleOrganizeMode = async (mode: WorkspaceOrganizeMode) => {
+    setOrganizeMenuOpen(false);
     const res = await sendMessage<{
       ok: boolean;
       groupCount?: number;
@@ -149,14 +180,123 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     }>({
       type: 'QUICK_ORGANIZE_WORKSPACE',
       workspaceId: workspace.id,
+      mode,
     });
     if (!res?.ok) return;
+    const modeNameMap: Record<WorkspaceOrganizeMode, string> = {
+      smart: '智能整理',
+      tag: '按标签整理',
+      domain: '按域名整理',
+      recent: '按最近活跃整理',
+    };
     if (!res.changed) {
-      onShowToast('未发现可合并的同域名链接');
-    } else if (res.groupCount === 1) {
-      onShowToast('已整理：当前链接均为同一域名');
+      if (res.reason === 'too_few') {
+        onShowToast('至少需要 2 个根级标签才可整理');
+      } else if (res.reason === 'unchanged') {
+        onShowToast('当前工作区已经很整齐了');
+      } else {
+        onShowToast('未发现可归组的标签');
+      }
+    } else if (res.groupCount && res.groupCount > 0) {
+      onShowToast(`${modeNameMap[mode]}完成，已分为 ${res.groupCount} 组`);
     } else {
-      onShowToast(`已按域名整理为 ${res.groupCount} 组`);
+      onShowToast(`${modeNameMap[mode]}完成`);
+    }
+  };
+
+  const handleOpenCleanup = async () => {
+    setMenuOpen(false);
+    setOrganizeMenuOpen(false);
+    const res = await sendMessage<{ ok: boolean; plan?: WorkspaceCleanupPlan }>({
+      type: 'PREVIEW_WORKSPACE_CLEANUP',
+      workspaceId: workspace.id,
+    });
+    if (res?.ok && res.plan) {
+      setCleanupPlan(res.plan);
+    }
+  };
+
+  const handleConfirmCleanup = async (tabIds: number[]) => {
+    setCleanupBusy(true);
+    try {
+      const res = await sendMessage<{ ok: boolean; closedCount?: number }>({
+        type: 'EXECUTE_WORKSPACE_CLEANUP',
+        workspaceId: workspace.id,
+        tabIds,
+      });
+      if (res?.ok) {
+        setCleanupPlan(null);
+        onShowToast(
+          res.closedCount && res.closedCount > 0
+            ? `已清理 ${res.closedCount} 个噪音标签`
+            : '没有关闭任何标签'
+        );
+      }
+    } finally {
+      setCleanupBusy(false);
+    }
+  };
+
+  const requestAiPreview = async () => {
+    setAiDialogOpen(true);
+    setAiLoading(true);
+    setAiError(null);
+    setAiSections(null);
+    try {
+      const res = await sendMessage<{
+        ok: boolean;
+        sections?: AiOrganizeSection[];
+        error?: string;
+        needsApiKey?: boolean;
+      }>({
+        type: 'PREVIEW_AI_ORGANIZE_WORKSPACE',
+        workspaceId: workspace.id,
+      });
+      if (res?.needsApiKey) {
+        setAiDialogOpen(false);
+        onShowToast('请先在设置中填写 DeepSeek API Key');
+        onOpenAiSettings?.();
+        return;
+      }
+      if (!res?.ok || !res.sections) {
+        setAiError(res?.error || 'AI 整理失败，请稍后重试');
+        return;
+      }
+      setAiSections(res.sections);
+    } catch {
+      setAiError('AI 整理请求失败，请检查网络或 API Key');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleTriggerAiOrganize = () => {
+    setOrganizeMenuOpen(false);
+    if (!hasDeepSeekKey) {
+      onShowToast('请先在设置中配置 DeepSeek API Key');
+      onOpenAiSettings?.();
+      return;
+    }
+    void requestAiPreview();
+  };
+
+  const handleApplyAiSections = async (finalSections: AiOrganizeSection[]) => {
+    if (!finalSections || finalSections.length === 0) return;
+    setAiApplying(true);
+    try {
+      const res = await sendMessage<{ ok: boolean; groupCount?: number }>({
+        type: 'APPLY_AI_ORGANIZE_WORKSPACE',
+        workspaceId: workspace.id,
+        sections: finalSections,
+      });
+      if (res?.ok) {
+        setAiDialogOpen(false);
+        onShowToast(`AI 整理完成，已分为 ${res.groupCount ?? finalSections.length} 组`);
+      } else {
+        setAiError('应用 AI 整理方案失败，请重试');
+      }
+    } finally {
+      setAiApplying(false);
     }
   };
   const isCollapsed = forceExpanded ? false : workspace.collapsed;
@@ -346,19 +486,78 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             <Plus size={14} />
           </button>
           <button
-            className="icon-btn icon-btn-sm"
-            title="按域名快速整理（同域名归组并以分隔线分隔）"
-            onClick={handleQuickOrganize}
+            className={`icon-btn icon-btn-sm ${organizeMenuOpen ? 'is-active' : ''}`}
+            title="整理工作区"
+            aria-label="整理工作区"
+            onClick={() => {
+              setMenuOpen(false);
+              setOrganizeMenuOpen((v) => !v);
+            }}
           >
             <Sparkles size={13} />
           </button>
           <button
             className="icon-btn icon-btn-sm"
+            title="清理噪音标签"
+            aria-label="清理噪音标签"
+            onClick={handleOpenCleanup}
+          >
+            <Eraser size={13} />
+          </button>
+          <button
+            className="icon-btn icon-btn-sm"
             title="更多操作"
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              setOrganizeMenuOpen(false);
+              setMenuOpen((v) => !v);
+            }}
           >
             <MoreHorizontal size={14} />
           </button>
+
+          {organizeMenuPresence.mounted && (
+            <div className="popover-menu ws-organize-menu" data-presence={organizeMenuPresence.state}>
+              <button
+                className="popover-item"
+                onClick={() => handleOrganizeMode('smart')}
+              >
+                <Zap size={13} />
+                <span>一键智能整理</span>
+              </button>
+              <button
+                className="popover-item"
+                onClick={() => handleOrganizeMode('tag')}
+              >
+                <Tag size={13} />
+                <span>按标签整理</span>
+              </button>
+              <button
+                className="popover-item"
+                onClick={() => handleOrganizeMode('domain')}
+              >
+                <Globe size={13} />
+                <span>按域名整理</span>
+              </button>
+              <button
+                className="popover-item"
+                onClick={() => handleOrganizeMode('recent')}
+              >
+                <Clock size={13} />
+                <span>按最近活跃整理</span>
+              </button>
+              <div className="popover-divider" />
+              <button
+                className="popover-item ws-organize-ai-item"
+                onClick={handleTriggerAiOrganize}
+              >
+                <Sparkles size={13} />
+                <span>AI 语义整理</span>
+                <span className="popover-item-badge">
+                  {hasDeepSeekKey ? 'DeepSeek' : '去配置'}
+                </span>
+              </button>
+            </div>
+          )}
 
           {menuPresence.mounted && (
             <div className="popover-menu" data-presence={menuPresence.state}>
@@ -506,6 +705,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   forceExpanded={forceExpanded}
                   motionEnabled={motionEnabled}
                   inlineActionsTabId={inlineActionsTabId}
+                  recentTagEmojis={recentTagEmojis}
                   onDragStartTab={onDragStartTab}
                   onDragEndTab={onDragEndTab}
                   onDragStartDivider={onDragStartDivider}
@@ -592,6 +792,30 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {cleanupPlan && (
+        <WorkspaceCleanupDialog
+          workspaceName={workspace.name}
+          plan={cleanupPlan}
+          busy={cleanupBusy}
+          onConfirm={handleConfirmCleanup}
+          onClose={() => setCleanupPlan(null)}
+        />
+      )}
+
+      {aiDialogOpen && (
+        <AiOrganizePreviewDialog
+          workspaceName={workspace.name}
+          tabs={tabs}
+          sections={aiSections}
+          loading={aiLoading}
+          applying={aiApplying}
+          error={aiError}
+          onRegenerate={requestAiPreview}
+          onApply={handleApplyAiSections}
+          onClose={() => setAiDialogOpen(false)}
+        />
       )}
     </section>
   );

@@ -1,7 +1,7 @@
 // With Vite on 5186: ego-browser nodejs < tests/tabMenu.browser.mjs
 import assert from 'node:assert/strict';
 
-const spaceName = 'TabSpace 菜单悬停与快捷键验收';
+const spaceName = 'TabSpace 菜单点击与快捷键验收';
 const existing = (await listTaskSpaces()).find(space => space.name === spaceName);
 const task = await taskSpace(existing?.id ?? spaceName);
 const page = (await task.pages())[0];
@@ -13,7 +13,7 @@ console.log(await page.snapshot());
 
 const openMenu = async (id = 100) => {
   await page.hover(`#tab-row-${id}`);
-  await page.hover(`#tab-row-${id} button[aria-label="更多操作"]`);
+  await page.click(`#tab-row-${id} button[aria-label="更多操作"]`);
   await page.waitForSelector('.tab-popover[role="menu"]');
 };
 const count = () => page.evaluate(() => window.treeReview.messages.length);
@@ -26,34 +26,32 @@ await page.evaluate(() => {
   document.body.append(input);
   input.focus();
 });
-await openMenu();
+await page.hover('#tab-row-100');
+await page.hover('#tab-row-100 button[aria-label="更多操作"]');
+await page.waitForTimeout(300);
+assert.equal(await page.evaluate(() => document.querySelectorAll('.tab-popover[role="menu"]').length), 0, 'Hover does not open the menu');
 assert.equal(await page.evaluate(() => document.activeElement.id), 'typing-test', 'Hover preserves input focus');
-assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(button => ({
-  shortcut: button.getAttribute('aria-keyshortcuts'), hint: button.querySelector('kbd')?.textContent,
-}))), ['S', 'C', 'D', 'T', 'X', 'Shift+X'].map(shortcut => ({ shortcut, hint: shortcut })));
 await page.keyboard.type('scdtx');
 await page.keyboard.press('ArrowDown');
-assert.equal(await count(), 0, 'Typing and arrows in an input do not execute or focus the menu');
+assert.equal(await count(), 0, 'Closed menu does not intercept typing or arrows');
 assert.equal(await page.evaluate(() => document.activeElement.value), 'scdtx');
+await openMenu();
+assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-keyshortcuts')), 'S', 'Click opens and focuses the first item');
+assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(button => ({
+  shortcut: button.getAttribute('aria-keyshortcuts'), hint: button.querySelector('kbd')?.textContent,
+}))), ['S', 'C', 'D', 'T', 'E', 'X', 'Shift+X'].map(shortcut => ({ shortcut, hint: shortcut })));
+await page.mouse.move(410, 590);
+await page.waitForTimeout(300);
+assert.equal(await page.evaluate(() => document.querySelectorAll('.tab-popover').length), 1, 'Pointer leave keeps the clicked menu open');
+await page.hover('#tab-row-108');
+await page.hover('#tab-row-108 button[aria-label="更多操作"]');
+assert.equal(await page.evaluate(() => document.querySelector('#tab-row-100 button[aria-label="更多操作"]').getAttribute('aria-expanded')), 'true', 'Hovering another trigger does not switch menus');
+await page.click('#tab-row-100 button[aria-label="更多操作"]');
+await noMenu();
+await openMenu();
 await page.keyboard.press('Escape');
 await noMenu();
-assert.equal(await page.evaluate(() => document.activeElement.id), 'typing-test', 'Escape dismisses without stealing input focus');
-await openMenu();
-
-// Real pointer movement traverses the four-pixel anchor/popup gap.
-await page.hover('.tab-popover button[aria-keyshortcuts="C"]');
-await page.waitForTimeout(300);
-assert.equal(await page.evaluate(() => document.querySelectorAll('.tab-popover').length), 1, 'Crossing the gap keeps the menu open');
-await page.mouse.move(410, 590);
-await page.waitForTimeout(80);
-assert.equal(await page.evaluate(() => document.querySelectorAll('.tab-popover').length), 1, 'Leaving does not close immediately');
-await page.hover('.tab-popover button[aria-keyshortcuts="C"]');
-await page.waitForTimeout(250);
-assert.equal(await page.evaluate(() => document.querySelectorAll('.tab-popover').length), 1, 'Reentry cancels dismissal');
-await page.mouse.move(410, 590);
-await noMenu();
-await page.evaluate(() => document.activeElement.blur());
-console.log('PASS: hover opens without focus theft, gap/reentry survive, delayed dismissal works');
+console.log('PASS: hover does not open or switch menus; click opens, focuses and toggles; pointer leave keeps it open');
 
 for (const [key, expected] of [
   ['s', { type: 'CREATE_SIBLING_TAB', sourceTabId: 100 }],
@@ -128,7 +126,7 @@ await page.click('#typing-test');
 await noMenu();
 await page.hover('#tab-row-100');
 await page.click('#tab-row-100 button[aria-label="更多操作"]');
-assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-keyshortcuts')), 'S', 'Click still opens and focuses the menu');
+assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-keyshortcuts')), 'S', 'Click opens and focuses the menu');
 await page.keyboard.press('Escape');
 
 for (const width of [220, 320, 420]) {
@@ -143,7 +141,7 @@ for (const width of [220, 320, 420]) {
   }), `Menu and hints fit ${width}px viewport`);
   await page.keyboard.press('Escape');
 }
-console.log('PASS: outside click, click fallback and 220/320/420px layout');
+console.log('PASS: outside click, click trigger and 220/320/420px layout');
 await openMenu();
-console.log(await page.screenshot({ path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tab-menu-hover-shortcuts.png' }));
+console.log(await page.screenshot({ path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tab-menu-click-shortcuts.png' }));
 console.log(await page.snapshot());

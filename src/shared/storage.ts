@@ -10,6 +10,8 @@ import {
 } from './tagEngine';
 import type { AppState, PanelWidget, Settings, SmartGroupRule, TagRule } from './types';
 import { normalizePanelOrder, sanitizeWidget } from './widgets';
+import { sanitizeDomainTagging } from './domainTagging';
+import { isValidTagEmojiId, MAX_RECENT_TAG_EMOJIS } from './tagEmojis';
 
 function migrateTagRules(rules: TagRule[], catalogVersion = 0): { rules: TagRule[]; insertedSubtask: boolean } {
   const migrated = rules.map((rule) => {
@@ -100,6 +102,9 @@ export function createDefaultSettings(): Settings {
     dedupNormalizeUrl: true,
     todoReminderEnabled: true,
     todoReminderLeadMinutes: 15,
+    cleanupStaleDays: 7,
+    deepseekApiKey: '',
+    aiReadPageHeading: true,
     tagRuleCatalogVersion: TAG_RULE_CATALOG_VERSION,
     tagRules: DEFAULT_TAG_RULES.map((rule) => ({ ...rule })),
     smartGroupRules: DEFAULT_SMART_GROUP_RULES,
@@ -116,6 +121,8 @@ export function createInitialState(): AppState {
     windows: [],
     archives: [],
     settings: createDefaultSettings(),
+    domainTagging: sanitizeDomainTagging(undefined),
+    recentTagEmojis: [],
   };
 }
 
@@ -135,6 +142,15 @@ export function migrateSettings(saved: Partial<Settings>): Settings {
   return {
     ...defaults,
     ...saved,
+    cleanupStaleDays:
+      typeof saved.cleanupStaleDays === 'number' && saved.cleanupStaleDays >= 1
+        ? Math.min(90, Math.round(saved.cleanupStaleDays))
+        : defaults.cleanupStaleDays,
+    deepseekApiKey: typeof saved.deepseekApiKey === 'string' ? saved.deepseekApiKey : '',
+    aiReadPageHeading:
+      typeof saved.aiReadPageHeading === 'boolean'
+        ? saved.aiReadPageHeading
+        : defaults.aiReadPageHeading,
     tagRuleCatalogVersion: Math.max(saved.tagRuleCatalogVersion ?? 0, TAG_RULE_CATALOG_VERSION),
     tagRules,
     smartGroupRules,
@@ -172,6 +188,10 @@ export async function loadAppState(): Promise<AppState> {
     windows: [],
     archives: Array.isArray(saved.archives) ? saved.archives : [],
     settings: migrateSettings(saved.settings ?? {}),
+    domainTagging: sanitizeDomainTagging(saved.domainTagging),
+    recentTagEmojis: Array.isArray(saved.recentTagEmojis)
+      ? saved.recentTagEmojis.filter(isValidTagEmojiId).slice(0, MAX_RECENT_TAG_EMOJIS)
+      : [],
   };
 }
 

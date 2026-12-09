@@ -21,19 +21,35 @@ export function planSmartOrganize(
     : deriveSmartGroupRulesFromTagRules(state.settings.tagRules);
   const byId = new Map<string, string>();
   const byLabel = new Map<string, string>();
+  const domainMatchers: Array<{ name: string; keywords: string[] }> = [];
   for (const rule of rules) {
     if (!rule.enabled || !rule.name.trim()) continue;
+    const ruleName = rule.name.trim();
     for (const id of rule.tagRuleIds) {
-      if (!byId.has(id)) byId.set(id, rule.name.trim());
+      if (!byId.has(id)) byId.set(id, ruleName);
       const label = state.settings.tagRules.find((tag) => tag.id === id)?.name;
-      if (label && !byLabel.has(label)) byLabel.set(label, rule.name.trim());
+      if (label && !byLabel.has(label)) byLabel.set(label, ruleName);
+    }
+    const keywords = (rule.domainKeywords ?? [])
+      .map((kw) => kw.trim().toLowerCase())
+      .filter(Boolean);
+    if (keywords.length > 0) {
+      domainMatchers.push({ name: ruleName, keywords });
     }
   }
   const buckets = new Map<string, SmartOrganizeGroup>();
   for (const tab of Object.values(state.tabs)) {
     if (tab.workspaceId !== null || (windowId !== undefined && tab.windowId !== windowId)) continue;
     const tag = getEffectiveTag(tab);
-    const ruleName = tag && ((tag.ruleId ? byId.get(tag.ruleId) : undefined) ?? byLabel.get(tag.label));
+    let ruleName = tag && ((tag.ruleId ? byId.get(tag.ruleId) : undefined) ?? byLabel.get(tag.label));
+    if (!ruleName && domainMatchers.length > 0 && isTrackableUrl(tab.url)) {
+      const host = getDomainLabel(tab.url).toLowerCase();
+      const lowerUrl = tab.url.toLowerCase();
+      const hit = domainMatchers.find((matcher) =>
+        matcher.keywords.some((kw) => host.includes(kw) || lowerUrl.includes(kw))
+      );
+      if (hit) ruleName = hit.name;
+    }
     const domain = !ruleName && allowDomainFallback && isTrackableUrl(tab.url) ? getDomainLabel(tab.url) : '';
     const name = ruleName || domain;
     if (!name) continue;

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TabSpace 域名标签验收（模拟访问数据）</title>
+  <style>body { margin: 0; } body.panel #root { width: 360px; height: 740px; }</style>
+</head>
+<body><div id="root"></div><script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import '/src/styles/tokens.css';
+  import { App as Panel } from '/src/sidepanel/App';
+  import { App as Options } from '/src/options/App';
+  import { createInitialState } from '/src/shared/storage';
+  import { recordDomainVisit, setDomainTag, respondToDomainReminder } from '/src/shared/domainTagging';
+  import { createDemoRuntime } from '/src/demo/mockRuntime';
+  import { setMockRuntime } from '/src/shared/runtime';
+  const host = 'hub.ihapilive.com';
+  const url = `https://${host}/fe-app-feature/ai-customer-service/index.html#/aiChat`;
+  const state = createInitialState();
+  const now = Date.now();
+  state.windows = [{ windowId: 1, focused: true, order: 0, tabCount: 2 }];
+  state.tabs = Object.fromEntries([1, 2].map(tabId => [tabId, { tabId, windowId: 1, workspaceId: null,
+    parentTabId: null, order: tabId, url: tabId === 1 ? url : `https://${host}/other#/business`,
+    title: tabId === 1 ? 'AI 客服' : '另一个业务页面', active: tabId === 1, collapsed: false,
+    audible: false, muted: false, discarded: false, autoTag: null, manualTag: null, openedExternally: true }]));
+  const nav = { url, frameId: 0, transitionType: 'typed', transitionQualifiers: [] };
+  for (const time of [now - 86400000, now - 86400000 + 1000, now]) recordDomainVisit(state, nav, time);
+  const options = new URLSearchParams(location.search).get('view') === 'options';
+  if (options) {
+    setDomainTag(state, 'saved.example.com', { label: '我的生产后台', tone: 'medium' });
+    respondToDomainReminder(state, 'ignored.example.com', 'ignore');
+  } else document.body.classList.add('panel');
+  window.chrome = { windows: { getCurrent: async () => ({ id: 1, incognito: false }) } };
+  const controller = createDemoRuntime(state);
+  window.domainReview = { controller, fail: false, host, messages: [] };
+  setMockRuntime({ ...controller.bridge, sendMessage: async message => {
+    window.domainReview.messages.push(message);
+    if (window.domainReview.fail && message.type !== 'GET_STATE') return { ok: false, error: '保存失败，请重试' };
+    return controller.bridge.sendMessage(message);
+  } });
+  createRoot(document.getElementById('root')).render(React.createElement(options ? Options : Panel));
+</script></body></html>

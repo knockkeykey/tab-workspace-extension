@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 const source = await readFile(new URL('../src/background/index.ts', import.meta.url), 'utf8');
 const { outputFiles } = await build({
   stdin: { contents: source + `\nglobalThis.harness = {
-    initial: createInitialState, initialize: ensureInitialized, message: handleMessage,
+    initial: createInitialState, initialize: ensureInitialized, message: handleMessage, sync: syncWithBrowser,
     get state() { return state; }, rows: buildWorkspaceRootRows,
   };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'iife',
@@ -85,6 +85,73 @@ const live = (id, url, index, groupId = 70, windowId = 10) => ({ id, url, index,
 const group = { id: 70, title: '分类', color: 'red', windowId: 10 };
 const rows = h => copy(h.rows(Object.values(h.state.tabs).filter(tab => tab.workspaceId === h.state.workspaces[0].id), h.state.workspaces[0].dividers,
   h.state.workspaces[0].rootOrder).map(row => row.kind === 'tab' ? row.item.node.tabId : row.divider.id));
+
+const visibleTabs = h => {
+  const ws = h.state.workspaces[0];
+  const flatten = item => [item.node.tabId, ...item.children.flatMap(flatten)];
+  return copy(h.rows(Object.values(h.state.tabs).filter(tab => tab.workspaceId === ws.id),
+    ws.dividers, ws.rootOrder).flatMap(row => row.kind === 'tab' ? flatten(row.item) : []));
+};
+
+for (const sameSession of [true, false]) {
+  test(`initialization preserves sibling order when browser positions differ (same session=${sameSession})`, async () => {
+    const saved = fixture();
+    saved.tabs[2].parentTabId = 1;
+    saved.tabs[2].order = 0.001;
+    saved.tabs[3].order = 0.002;
+    const ids = sameSession ? [1, 2, 3] : [11, 12, 13];
+    const [parent, first, last] = ids;
+    const windowId = sameSession ? 1 : 10;
+    const groupId = sameSession ? 7 : 70;
+    const env = setup({ saved, windows: [{ id: windowId, type: 'normal' }],
+      groups: [{ ...group, id: groupId, windowId }],
+      session: sameSession ? { tabspace_layout_session: true } : {},
+      tabs: [live(parent, saved.tabs[1].url, 0, groupId, windowId),
+        live(last, saved.tabs[3].url, 1, groupId, windowId), live(first, saved.tabs[2].url, 2, groupId, windowId)] });
+    await env.h.initialize();
+    assert.deepEqual(visibleTabs(env.h), ids);
+    assert.equal(env.h.state.tabs[first].order, 0.001);
+    assert.equal(env.storage.tabspace_state_v1.tabs[last].order, 0.002);
+
+    await env.h.sync();
+    await env.h.sync(true);
+    await env.listeners.tabActivated({ tabId: last, windowId });
+    await env.listeners.tabUpdated(last, { title: 'loaded', status: 'complete' },
+      { ...env.browser.tabs[1], title: 'loaded', status: 'complete' });
+    assert.deepEqual(visibleTabs(env.h), ids);
+
+    // Explicit browser moves still change the tree, and survive a later sync.
+    await env.listeners.tabMoved(last, { toIndex: 0 });
+    await env.h.sync();
+    assert.deepEqual(visibleTabs(env.h), [parent, last, first]);
+  });
+}
+
+test('recovering a missing sibling keeps its saved slot instead of its new browser index', async () => {
+  const saved = fixture();
+  saved.tabs[2].parentTabId = 1;
+  saved.tabs[2].order = 20;
+  saved.tabs[3].order = 10;
+  const env = setup({ saved, groups: [group], tabs: [
+    live(11, saved.tabs[1].url, 0), live(13, saved.tabs[3].url, 1)] });
+  await env.h.initialize();
+  assert.equal((await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' })).ok, true);
+  assert.deepEqual(visibleTabs(env.h), [11, 13, 100]);
+  assert.equal(env.h.state.tabs[100].order, 20);
+  await env.h.sync();
+  assert.deepEqual(visibleTabs(env.h), [11, 13, 100]);
+});
+
+test('new tabs and invalid saved positions use the browser index', async () => {
+  const saved = fixture();
+  saved.tabs[3].order = -1;
+  const env = setup({ saved, groups: [group], tabs: [
+    live(11, saved.tabs[1].url, 0), live(13, saved.tabs[3].url, 1),
+    live(14, 'https://new.test/', 2)] });
+  await env.h.initialize();
+  assert.equal(env.h.state.tabs[13].order, 1);
+  assert.equal(env.h.state.tabs[14].order, 2);
+});
 
 test('restart remaps dividers, hierarchy and manual tags to new browser IDs', async () => {
   const { h, storage } = setup({ saved: fixture(), groups: [group], tabs: [
@@ -249,6 +316,31 @@ test('native restored ungrouped tabs are reused, and only the missing tab is ope
   assert.equal(env.h.state.tabs[100].parentTabId, 11);
   assert.ok(env.browser.tabs.every(tab => tab.groupId === env.browser.groups[0].id));
 });
+
+for (const sameSession of [false, true]) {
+  test(`recovery does not claim a known ungrouped tab with the same URL (same session=${sameSession})`, async () => {
+    const saved = fixture();
+    const mailUrl = 'https://mail.qq.com/';
+    saved.tabs[2].url = mailUrl;
+    saved.tabs[4] = { ...saved.tabs[2], tabId: 4, workspaceId: null,
+      parentTabId: null, order: 3, title: 'QQ邮箱', manualTag: null };
+    const env = setup({ saved, session: sameSession ? { tabspace_layout_session: true } : {},
+      windows: [{ id: 1, type: 'normal' }],
+      groups: [{ ...group, id: 7, windowId: 1 }], tabs: [
+        live(1, saved.tabs[1].url, 0, 7, 1), live(4, mailUrl, 1, -1, 1)] });
+    await env.h.initialize();
+    assert.equal(env.h.state.tabs[4].workspaceId, null,
+      'the existing ungrouped QQ Mail is not a restored workspace tab');
+    assert.equal(env.h.state.tabs[4].title, 'QQ邮箱');
+
+    await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' });
+    assert.equal(env.h.state.tabs[4].workspaceId, null,
+      'the recovery pass must not reclassify an explicitly ungrouped tab');
+    assert.equal(env.browser.tabs.find(tab => tab.id === 4).groupId, -1,
+      'the browser tab must stay outside the workspace group too');
+    assert.ok(!env.h.state.workspaces[0].rootOrder.some(row => row.tabId === 4));
+  });
+}
 
 test('partial creation failure keeps the remaining records and retry does not duplicate opened tabs', async () => {
   const env = setup({ saved: fixture(), tabs: [], groups: [] });

@@ -4,6 +4,13 @@ import {
   pickNextWorkspaceColor,
 } from '../shared/colors';
 import { planSmartOrganize } from '../shared/smartOrganize';
+import { applyAiSectionsToWorkspace, organizeWorkspaceRoots } from '../shared/workspaceOrganize';
+import { planWorkspaceCleanup } from '../shared/workspaceCleanup';
+import {
+  buildSanitizedAiPayload,
+  requestDeepSeekOrganize,
+  testDeepSeekConnection,
+} from '../shared/deepseekOrganize';
 import { restoreWorkspaceTabs } from '../shared/tabRestore';
 import { ExternalTabReturn, EXTERNAL_RETURN_STORAGE_KEY, type ExternalReturnSnapshot } from '../shared/externalTabReturn';
 import {
@@ -12,11 +19,18 @@ import {
   type HistoryData, type HistoryEntry,
 } from '../shared/history';
 import { createInitialState, loadAppState, migrateSettings, saveAppState } from '../shared/storage';
+import { getDomainTag, recordDomainVisit, refreshDomainTags, respondToDomainReminder, sanitizeDomainTagging, setDomainTag } from '../shared/domainTagging';
 import {
   evaluateTagRules,
   getCandidateDomRules,
   getEffectiveTag,
 } from '../shared/tagEngine';
+import {
+  isValidTagEmojiId,
+  MAX_RECENT_TAG_EMOJIS,
+  normalizeTagEmojiId,
+  pushRecentTagEmoji,
+} from '../shared/tagEmojis';
 import {
   buildWorkspaceRootRows,
   collectSubtreeIds,
@@ -578,6 +592,7 @@ function buildArchiveFromWorkspace(ws: Workspace, rawWsTabs: TabNode[]): Archive
     title: t.title,
     favIconUrl: t.favIconUrl,
     tag: getEffectiveTag(t),
+    ...(t.tagEmoji ? { tagEmoji: t.tagEmoji } : {}),
   }));
 
   const archivedDividers: ArchivedDividerSnapshot[] = ws.dividers.map((d) => ({
@@ -615,6 +630,7 @@ let pendingDuplicateContext: {
   parentTabId: number | null;
   manualTag: TagBadge | null;
   autoTag: TagBadge | null;
+  tagEmoji: string | null;
 } | null = null;
 let pendingWorkspaceTabContext: {
   workspaceId: string | null;
@@ -626,10 +642,14 @@ function applyDuplicatedTagInheritance(
   node: TabNode,
   sourceUrl: string,
   manualTag: TagBadge | null,
-  autoTag: TagBadge | null
+  autoTag: TagBadge | null,
+  tagEmoji: string | null = null
 ): void {
   if (!node.url && sourceUrl) {
     node.url = sourceUrl;
+  }
+  if (tagEmoji) {
+    node.tagEmoji = normalizeTagEmojiId(tagEmoji);
   }
   if (manualTag) {
     node.manualTag = { ...manualTag };
@@ -659,8 +679,9 @@ function broadcast(event: BroadcastEvent): void {
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 function persistAndBroadcast(immediate = false): void {
+  refreshDomainTags(state);
   updateHistoryStatus();
-  state.externalReturnTargets = externalTabReturn.targets(state.tabs);
+  state.recentReturnTabs = externalTabReturn.recentTargets(state.tabs);
   const returnSnapshot = externalTabReturn.snapshot();
   const serializedReturn = JSON.stringify(returnSnapshot);
   if (chrome.storage.session && serializedReturn !== lastExternalReturnSnapshot) {
@@ -1035,7 +1056,9 @@ function tabFromChrome(
     workspaceId,
     parentTabId: parentTabIdOverride !== undefined ? parentTabIdOverride : prev?.parentTabId ?? null,
     createdFrom: prev?.createdFrom,
-    order: tab.index,
+    // Browser snapshots refresh tab metadata, not the saved tree position.
+    // Explicit moves update order separately; recovery may remap tab/window IDs.
+    order: prev && Number.isFinite(prev.order) && prev.order >= 0 ? prev.order : tab.index,
     url,
     title,
     favIconUrl: tab.favIconUrl || prev?.favIconUrl,
@@ -1047,10 +1070,16 @@ function tabFromChrome(
     collapsed: prev?.collapsed ?? false,
     autoTag: preservePrevDomTag ? prev!.autoTag : autoTag,
     manualTag: prev?.manualTag ?? null,
+    domainTag: getDomainTag(state, url),
+    tagEmoji: prev?.tagEmoji ?? null,
     openedExternally:
       openedExternallyOverride !== undefined
         ? openedExternallyOverride
         : prev?.openedExternally ?? false,
+    lastAccessed:
+      typeof tab.lastAccessed === 'number' && tab.lastAccessed > 0
+        ? tab.lastAccessed
+        : prev?.lastAccessed,
   };
 }
 
@@ -1318,9 +1347,9 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
 
   if (!existing) return false;
 
-  externalTabReturn.deduplicated(newTabId, existing.tabId, newNode.windowId);
+  externalTabReturn.removed(newTabId);
   // Chrome may activate a neighbor between remove() and update(). This is an
-  // automatic transition, so it must not end the external-link excursion.
+  // automatic transition, so it must not pollute the MRU history.
   dedupReturnWindows.add(newNode.windowId);
   dedupClosingTabs.add(newTabId);
   try {
@@ -1343,9 +1372,6 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
     dedupReturnWindows.delete(newNode.windowId);
   }
   externalTabReturn.activated(existing.tabId, existing.windowId);
-  if (externalTabReturn.targets(state.tabs)[existing.windowId] === undefined) {
-    externalTabReturn.clear(existing.windowId);
-  }
 
   if (existing.workspaceId) {
     const ws = findWorkspaceById(existing.workspaceId);
@@ -1929,14 +1955,104 @@ chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) =
 
 // ==================== Chrome Tabs Listeners ====================
 
+chrome.webNavigation?.onCommitted.addListener(async (details) => {
+  await ensureInitialized();
+  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+  if (!tab || tab.incognito || !(await ensureWindowTracked(tab.windowId))) return;
+  if (recordDomainVisit(state, details)) persistAndBroadcast(true);
+});
+
+// Tree order is independent of Chrome's insertion index and saved drag order.
+function appendChildTabOrder(tabId: number): void {
+  const node = state.tabs[tabId];
+  if (!node || node.parentTabId === null) return;
+  const siblings = Object.values(state.tabs).filter(tab =>
+    tab.tabId !== tabId && tab.parentTabId === node.parentTabId &&
+    tab.workspaceId === node.workspaceId && tab.windowId === node.windowId);
+  node.order = siblings.reduce((max, tab) => Math.max(max, tab.order), 0) + 1;
+}
+
+async function registerNewTab(tab: chrome.tabs.Tab, sourceTabId?: number): Promise<void> {
+  if (tab.id === undefined) return;
+  let workspaceId: string | null = null;
+  let parentTabId: number | null = null;
+  let openedExternally = true;
+
+  const openerId = sourceTabId ?? tab.openerTabId;
+  const candidate = openerId !== undefined ? state.tabs[openerId] : undefined;
+  const opener = candidate?.windowId === tab.windowId ? candidate : undefined;
+  const rawInitialUrl = tab.pendingUrl || tab.url || '';
+  const isBlankNewTab =
+    rawInitialUrl.startsWith('chrome://newtab') ||
+    rawInitialUrl.startsWith('edge://newtab');
+
+  if (opener && (sourceTabId !== undefined || !isBlankNewTab)) {
+    workspaceId = opener.workspaceId;
+    parentTabId = opener.tabId;
+    openedExternally = false;
+  } else if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE) {
+    workspaceId = findWorkspaceByChromeGroup(tab.groupId)?.id ?? null;
+    openedExternally = workspaceId === null;
+  } else if (opener && opener.workspaceId) {
+    workspaceId = opener.workspaceId;
+    openedExternally = false;
+  } else if (isBlankNewTab) {
+    // Pressing Cmd+T while focused in a workspace places the new tab into that workspace as a root node
+    const activeWsId = lastActiveWorkspaceByWindow.get(tab.windowId) ?? null;
+    if (activeWsId && findWorkspaceById(activeWsId)) {
+      workspaceId = activeWsId;
+      openedExternally = false;
+    }
+  }
+
+  const previous = state.tabs[tab.id!];
+  const node = tabFromChrome(tab, previous, workspaceId, parentTabId, openedExternally);
+  state.tabs[tab.id!] = node;
+  if (parentTabId !== null) {
+    if (previous?.parentTabId !== parentTabId || previous.workspaceId !== workspaceId) {
+      appendChildTabOrder(tab.id!);
+    }
+    state.tabs[parentTabId].collapsed = false;
+    // A provisional root may already have been indexed before its source arrived.
+    for (const ws of state.workspaces) removeTabFromRootOrder(ws, tab.id!);
+  }
+
+  // Keep child tabs opened from inside a workspace synced into its Chrome TabGroup
+  if (workspaceId && tab.groupId !== findWorkspaceById(workspaceId)?.chromeGroupId) {
+    const ws = findWorkspaceById(workspaceId);
+    if (ws) await syncTabsToChromeGroup(ws, [tab.id!]);
+  }
+
+  if (node.url && isTrackableUrl(node.url)) {
+    const deduped = await tryDeduplicateTab(tab.id!, node.url);
+    if (deduped) return;
+  }
+
+  persistAndBroadcast();
+}
+
+// Navigation targets supply the actual source even when the tab snapshot has
+// no openerTabId yet. This event may arrive before or after tabs.onCreated.
+chrome.webNavigation?.onCreatedNavigationTarget?.addListener(async (details) => {
+  if (historyReplaying) return;
+  await ensureInitialized();
+  if (historyReplaying) return;
+  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+  const source = state.tabs[details.sourceTabId];
+  if (!tab || tab.incognito || !source || source.tabId === tab.id || source.windowId !== tab.windowId ||
+    !(await ensureWindowTracked(tab.windowId))) return;
+  if (pendingChildParentMap.has(details.tabId) || skipDedupTabs.has(details.tabId) ||
+    historyRestoredTabs.has(details.tabId) || state.tabs[details.tabId]?.createdFrom) return;
+  await registerNewTab(tab, source.tabId);
+});
+
 chrome.tabs.onCreated.addListener(async (tab) => {
   if (historyReplaying) return;
   await ensureInitialized();
   if (historyReplaying) return;
   if (tab.id === undefined) return;
   if (trackedWindowIds.has(tab.windowId)) {
-    externalTabReturn.created(tab, Boolean(pendingChildParentMap.has(tab.id) ||
-      pendingDuplicateContext || pendingWorkspaceTabContext || historyRestoredTabs.has(tab.id)));
+    externalTabReturn.created(tab);
   }
   if (historyRestoredTabs.has(tab.id) && state.tabs[tab.id]) return;
   if (!(await ensureWindowTracked(tab.windowId))) return;
@@ -1957,10 +2073,12 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   }
 
   if (pendingDuplicateContext) {
+    // The duplicate handler may already have assigned its sibling position.
+    if (state.tabs[tab.id]) return;
     markTabSkipDedup(tab.id);
-    const { workspaceId, parentTabId, sourceUrl, manualTag, autoTag } = pendingDuplicateContext;
+    const { workspaceId, parentTabId, sourceUrl, manualTag, autoTag, tagEmoji } = pendingDuplicateContext;
     const node = tabFromChrome(tab, undefined, workspaceId, parentTabId, false);
-    applyDuplicatedTagInheritance(tab.id, node, sourceUrl, manualTag, autoTag);
+    applyDuplicatedTagInheritance(tab.id, node, sourceUrl, manualTag, autoTag, tagEmoji);
     state.tabs[tab.id] = node;
     persistAndBroadcast();
     return;
@@ -1988,54 +2106,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   }
   if (await tryRestorePendingTab(tab)) return;
 
-  let workspaceId: string | null = null;
-  let parentTabId: number | null = null;
-  let openedExternally = true;
-
-  const opener = tab.openerTabId !== undefined ? state.tabs[tab.openerTabId] : undefined;
-  const rawInitialUrl = tab.pendingUrl || tab.url || '';
-  const isBlankNewTab =
-    rawInitialUrl.startsWith('chrome://newtab') ||
-    rawInitialUrl.startsWith('edge://newtab');
-
-  if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE) {
-    workspaceId = findWorkspaceByChromeGroup(tab.groupId)?.id ?? null;
-    openedExternally = workspaceId === null;
-  } else if (opener && opener.workspaceId) {
-    workspaceId = opener.workspaceId;
-    openedExternally = false;
-  } else if (isBlankNewTab) {
-    // Pressing Cmd+T while focused in a workspace places the new tab into that workspace as a root node
-    const activeWsId = lastActiveWorkspaceByWindow.get(tab.windowId) ?? null;
-    if (activeWsId && findWorkspaceById(activeWsId)) {
-      workspaceId = activeWsId;
-      openedExternally = false;
-    }
-  }
-
-  // Always check openerTabId independently of Chrome's auto-inherited groupId
-  // so clicking a link inside a workspace tab attaches as a child node in the tree.
-  // Plain Cmd+T blank new tabs stay as root nodes.
-  if (opener && !isBlankNewTab && opener.workspaceId === workspaceId) {
-    parentTabId = opener.tabId;
-    openedExternally = false;
-  }
-
-  const node = tabFromChrome(tab, undefined, workspaceId, parentTabId, openedExternally);
-  state.tabs[tab.id] = node;
-
-  // Keep child tabs opened from inside a workspace synced into its Chrome TabGroup
-  if (workspaceId && (tab.groupId === undefined || tab.groupId === TAB_GROUP_NONE)) {
-    const ws = findWorkspaceById(workspaceId);
-    if (ws) await syncTabsToChromeGroup(ws, [tab.id]);
-  }
-
-  if (node.url && isTrackableUrl(node.url)) {
-    const deduped = await tryDeduplicateTab(tab.id, node.url);
-    if (deduped) return;
-  }
-
-  persistAndBroadcast();
+  await registerNewTab(tab);
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -2043,7 +2114,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await ensureInitialized();
   if (historyReplaying) return;
   if (dedupClosingTabs.has(tabId)) return;
-  if (trackedWindowIds.has(tab.windowId)) externalTabReturn.updated(tab);
   if (!(await ensureWindowTracked(tab.windowId))) return;
 
   // Group/restore events can arrive after a later regrouping has completed.
@@ -2057,6 +2127,15 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (await tryRestorePendingTab(tab)) return;
 
   const prev = state.tabs[tabId];
+  // An update can finish before the asynchronous creation listener. Apply the
+  // same source and placement rules instead of installing an unrelated root.
+  if (!prev) {
+    await registerNewTab(tab);
+    if (state.tabs[tabId] && (changeInfo.status === 'complete' || changeInfo.url)) {
+      await runDomTagging(tabId);
+    }
+    return;
+  }
   const urlChanged = Boolean(changeInfo.url && changeInfo.url !== prev?.url);
 
   let workspaceId = prev?.workspaceId ?? null;
@@ -2081,8 +2160,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 
   const next = tabFromChrome(tab, prev, workspaceId, parentTabId);
-  // Page updates do not reorder the tree; restored placeholders may report index -1.
-  if (prev && prev.order >= 0) next.order = prev.order;
   if (urlChanged) {
     const inherited = duplicatedInheritedTags.get(tabId);
     if (inherited && next.url === inherited.url) {
@@ -2150,6 +2227,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
     }
   }
   if (state.tabs[tabId]) {
+    state.tabs[tabId].lastAccessed = Date.now();
     lastActiveWorkspaceByWindow.set(windowId, state.tabs[tabId].workspaceId);
   }
   persistAndBroadcast();
@@ -2157,7 +2235,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 
 chrome.tabs.onMoved.addListener(async (tabId, { toIndex }) => {
   await ensureInitialized();
-  if (historyReplaying || internalTabMoveDepth > 0) return;
+  if (historyReplaying || internalTabMoveDepth > 0 || internalGroupingTabs.has(tabId)) return;
   if (state.tabs[tabId]) {
     state.tabs[tabId].order = toIndex;
     persistAndBroadcast();
@@ -2365,11 +2443,14 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
 
     case 'GET_STATE':
       await checkSedentaryTimers();
-      state.externalReturnTargets = externalTabReturn.targets(state.tabs);
+      state.recentReturnTabs = externalTabReturn.recentTargets(state.tabs);
       return { ok: true, state };
 
-    case 'RETURN_FROM_EXTERNAL_TAB': {
-      const targetId = externalTabReturn.targets(state.tabs)[msg.windowId];
+    case 'RETURN_TO_RECENT_TAB': {
+      const recent = externalTabReturn.recentTargets(state.tabs)[msg.windowId] ?? [];
+      const targetId = msg.tabId !== undefined
+        ? (recent.includes(msg.tabId) ? msg.tabId : undefined)
+        : recent[0];
       if (targetId === undefined || !trackedWindowIds.has(msg.windowId)) {
         return { ok: false, error: '暂无可返回的标签页' };
       }
@@ -2378,12 +2459,11 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         // last broadcast. Never activate a tab in another window.
         const target = await chrome.tabs.get(targetId);
         if (target.windowId !== msg.windowId || target.incognito) {
-          externalTabReturn.clear(msg.windowId);
+          externalTabReturn.removed(targetId);
           persistAndBroadcast();
           return { ok: false, error: '原标签页已关闭或移到其他窗口' };
         }
         await chrome.tabs.update(targetId, { active: true });
-        externalTabReturn.clear(msg.windowId);
         externalTabReturn.activated(targetId, msg.windowId);
         for (const tab of Object.values(state.tabs)) {
           if (tab.windowId === msg.windowId) tab.active = tab.tabId === targetId;
@@ -2398,7 +2478,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       } catch {
         // Keep a still-live destination retryable when activation alone fails.
         const target = await chrome.tabs.get(targetId).catch(() => undefined);
-        if (!target || target.windowId !== msg.windowId) externalTabReturn.clear(msg.windowId);
+        if (!target || target.windowId !== msg.windowId) externalTabReturn.removed(targetId);
         persistAndBroadcast();
         return { ok: false, error: target ? '返回未完成，请重试' : '原标签页已关闭' };
       }
@@ -2815,6 +2895,9 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         if (snap.tag) {
           state.tabs[created.id].manualTag = snap.tag;
         }
+        if (snap.tagEmoji) {
+          state.tabs[created.id].tagEmoji = normalizeTagEmojiId(snap.tagEmoji);
+        }
       }
 
       // Restore tree parent relationships
@@ -3023,7 +3106,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       if (!source) return { ok: false };
       const sibling = msg.type === 'CREATE_SIBLING_TAB';
       const parentTabId = sibling ? source.parentTabId : source.tabId;
-      // Place siblings after the source subtree in the browser strip as well.
+      // Both siblings and new last children follow the source's entire subtree.
       const subtree = new Set([source.tabId]);
       let size = 0;
       while (size !== subtree.size) {
@@ -3034,7 +3117,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       }
       try {
         const browserTabs = await chrome.tabs.query({ windowId: source.windowId });
-        const indexes = browserTabs.filter(t => t.id !== undefined && (sibling ? subtree.has(t.id) : t.id === source.tabId)).map(t => t.index);
+        const indexes = browserTabs.filter(t => t.id !== undefined && subtree.has(t.id)).map(t => t.index);
         const index = indexes.length ? Math.max(...indexes) + 1 : undefined;
         const created = await chrome.tabs.create({ windowId: source.windowId, index, active: true });
         if (created.id === undefined) return { ok: false };
@@ -3050,7 +3133,10 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         node.createdFrom = context.createdFrom;
         state.tabs[created.id] = node;
         if (sibling) positionSiblingOrder(source.workspaceId, parentTabId, created.id, source.tabId, 'after');
-        else if (state.tabs[source.tabId]) state.tabs[source.tabId].collapsed = false;
+        else {
+          appendChildTabOrder(created.id);
+          if (state.tabs[source.tabId]) state.tabs[source.tabId].collapsed = false;
+        }
         if (source.workspaceId) {
           const ws = findWorkspaceById(source.workspaceId);
           if (ws) {
@@ -3078,6 +3164,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         parentTabId: source.parentTabId,
         manualTag: source.manualTag ? { ...source.manualTag } : null,
         autoTag: source.autoTag ? { ...source.autoTag } : null,
+        tagEmoji: source.tagEmoji ?? null,
       };
       try {
         const duplicated = await chrome.tabs.duplicate(msg.tabId);
@@ -3096,24 +3183,24 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
           node,
           source.url,
           source.manualTag,
-          source.autoTag
+          source.autoTag,
+          source.tagEmoji ?? null
         );
         state.tabs[duplicated.id] = node;
 
-        if (source.parentTabId !== null) {
-          positionSiblingOrder(
-            source.workspaceId,
-            source.parentTabId,
-            duplicated.id,
-            source.tabId,
-            'after'
-          );
-        }
+        // A duplicate is always the next sibling, including ungrouped root tabs.
+        positionSiblingOrder(
+          source.workspaceId,
+          source.parentTabId,
+          duplicated.id,
+          source.tabId,
+          'after'
+        );
 
         if (source.workspaceId) {
           const ws = findWorkspaceById(source.workspaceId);
           if (ws) {
-            if (source.parentTabId === null && ws.rootOrder.length > 0) {
+            if (source.parentTabId === null) {
               insertTabInRootOrder(ws, duplicated.id, source.tabId, 'after');
             }
             if (duplicated.groupId === undefined || duplicated.groupId === TAB_GROUP_NONE) {
@@ -3186,6 +3273,19 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       if (!node) return { ok: false };
       duplicatedInheritedTags.delete(msg.tabId);
       node.manualTag = msg.tag;
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'SET_TAB_EMOJI': {
+      const node = state.tabs[msg.tabId];
+      if (!node) return { ok: false };
+      const emoji = msg.emoji === null ? null : normalizeTagEmojiId(msg.emoji);
+      if (msg.emoji !== null && !emoji) return { ok: false };
+      node.tagEmoji = emoji;
+      if (emoji) {
+        state.recentTagEmojis = pushRecentTagEmoji(state.recentTagEmojis, emoji);
+      }
       persistAndBroadcast(true);
       return { ok: true };
     }
@@ -3316,8 +3416,10 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       const trimmed = msg.label.trim();
       if (trimmed) {
         divider.label = trimmed;
+        delete divider.autoGenerated;
       } else {
         delete divider.label;
+        delete divider.autoGenerated;
       }
       ws.updatedAt = Date.now();
       persistAndBroadcast(true);
@@ -3432,90 +3534,196 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       const ws = findWorkspaceById(msg.workspaceId);
       if (!ws) return { ok: false };
 
-      const rows = buildWorkspaceRootRows(getWorkspaceTabs(ws.id), ws.dividers, ws.rootOrder);
-      const rootTabItems = rows
-        .filter((r): r is Extract<typeof rows[number], { kind: 'tab' }> => r.kind === 'tab')
-        .map((r) => r.item);
-
-      if (rootTabItems.length < 2) {
-        return { ok: true, groupCount: 0, changed: false, reason: 'too_few' };
-      }
-
-      const domainMap = new Map<
-        string,
-        { domain: string; firstIndex: number; tabIds: number[] }
-      >();
-      const noDomainTabIds: number[] = [];
-
-      rootTabItems.forEach((item, index) => {
-        const rawUrl = item.node.url;
-        const domain = isTrackableUrl(rawUrl) ? getDomainLabel(rawUrl).toLowerCase() : '';
-        if (!domain) {
-          noDomainTabIds.push(item.node.tabId);
-          return;
-        }
-        const bucket = domainMap.get(domain);
-        if (bucket) {
-          bucket.tabIds.push(item.node.tabId);
-        } else {
-          domainMap.set(domain, { domain, firstIndex: index, tabIds: [item.node.tabId] });
-        }
-      });
-
-      const multiGroups: Array<{ domain: string; firstIndex: number; tabIds: number[] }> = [];
-      const singleTabIds: number[] = [];
-
-      for (const bucket of domainMap.values()) {
-        if (bucket.tabIds.length >= 2) {
-          multiGroups.push(bucket);
-        } else {
-          singleTabIds.push(...bucket.tabIds);
-        }
-      }
-
-      if (multiGroups.length === 0) {
-        return { ok: true, groupCount: 0, changed: false, reason: 'no_same_domain' };
-      }
-
-      // Sort multi-tab groups by count desc, then by original first appearance asc
-      multiGroups.sort(
-        (a, b) => b.tabIds.length - a.tabIds.length || a.firstIndex - b.firstIndex
+      const mode = msg.mode ?? 'smart';
+      const result = organizeWorkspaceRoots(
+        ws,
+        getWorkspaceTabs(ws.id),
+        state.settings,
+        mode,
+        Date.now(),
+        () => uid('div'),
       );
 
-      // Preserve original relative order for single-tab items + non-domain items
-      const singleSet = new Set([...singleTabIds, ...noDomainTabIds]);
-      const orderedSingles = rootTabItems
-        .map((item) => item.node.tabId)
-        .filter((id) => singleSet.has(id));
-
-      const sections: number[][] = multiGroups.map((g) => g.tabIds);
-      if (orderedSingles.length > 0) {
-        sections.push(orderedSingles);
+      if (!result.changed) {
+        return {
+          ok: true,
+          groupCount: result.groupCount,
+          changed: false,
+          reason: result.reason ?? 'unchanged',
+        };
       }
 
-      const nextDividers: WorkspaceDivider[] = [];
-      const nextRootOrder: WorkspaceRootEntry[] = [];
-
-      sections.forEach((tabIds, sectionIdx) => {
-        if (sectionIdx > 0) {
-          const div: WorkspaceDivider = { id: uid('div') };
-          nextDividers.push(div);
-          nextRootOrder.push({ kind: 'divider', id: div.id });
-        }
-        for (const tabId of tabIds) {
-          nextRootOrder.push({ kind: 'tab', tabId });
-        }
-      });
-
-      ws.dividers = nextDividers;
-      ws.rootOrder = nextRootOrder;
+      ws.dividers = result.dividers;
+      ws.rootOrder = result.rootOrder;
       ws.activeTab = 'tree';
       ws.collapsed = false;
       ws.updatedAt = Date.now();
 
       await syncWorkspaceChromeTabOrder(ws);
       persistAndBroadcast(true);
-      return { ok: true, groupCount: sections.length, changed: true };
+      return { ok: true, groupCount: result.groupCount, changed: true };
+    }
+
+    case 'PREVIEW_WORKSPACE_CLEANUP': {
+      const ws = findWorkspaceById(msg.workspaceId);
+      if (!ws) return { ok: false };
+      const plan = planWorkspaceCleanup(ws.id, getWorkspaceTabs(ws.id), state.settings);
+      return { ok: true, plan };
+    }
+
+    case 'EXECUTE_WORKSPACE_CLEANUP': {
+      const ws = findWorkspaceById(msg.workspaceId);
+      if (!ws) return { ok: false };
+      const validIds = [...new Set(msg.tabIds)].filter(
+        (id) => state.tabs[id] && state.tabs[id].workspaceId === ws.id
+      );
+      if (validIds.length === 0) {
+        return { ok: true, closedCount: 0 };
+      }
+
+      try {
+        await chrome.tabs.remove(validIds);
+      } catch {
+        // Some tabs may have already closed; still clean up remaining tracked ones
+      }
+
+      let closedCount = 0;
+      for (const id of validIds) {
+        const removed = state.tabs[id];
+        if (!removed) continue;
+        const beforeClose = clone(state);
+        removeTabFromTree(state.tabs, id, ws, true);
+        await rememberClosedLayout(beforeClose, id);
+        closedCount++;
+      }
+      ws.updatedAt = Date.now();
+      persistAndBroadcast(true);
+      return { ok: true, closedCount };
+    }
+
+    case 'PREVIEW_AI_ORGANIZE_WORKSPACE': {
+      const ws = findWorkspaceById(msg.workspaceId);
+      if (!ws) return { ok: false, error: '未找到工作区' };
+      const apiKey = (state.settings.deepseekApiKey ?? '').trim();
+      if (!apiKey) {
+        return { ok: false, needsApiKey: true, error: '尚未配置 DeepSeek API Key' };
+      }
+      const rows = buildWorkspaceRootRows(getWorkspaceTabs(ws.id), ws.dividers, ws.rootOrder);
+      const rootItems = rows
+        .filter((r): r is Extract<typeof rows[number], { kind: 'tab' }> => r.kind === 'tab')
+        .map((r) => r.item);
+      if (rootItems.length < 2) {
+        return { ok: false, error: '当前工作区至少需要 2 个根级标签才能进行 AI 整理' };
+      }
+
+      const flattenDescendants = (item: typeof rootItems[number]): TabNode[] => {
+        const list: TabNode[] = [];
+        const walk = (children: typeof item.children) => {
+          for (const child of children) {
+            list.push(child.node);
+            if (child.children.length > 0) walk(child.children);
+          }
+        };
+        walk(item.children);
+        return list;
+      };
+
+      const readPageHeading = async (tab: TabNode): Promise<string | undefined> => {
+        if (tab.discarded || !isTrackableUrl(tab.url)) return undefined;
+        try {
+          const results = await Promise.race([
+            chrome.scripting.executeScript({
+              target: { tabId: tab.tabId },
+              func: () => {
+                const h1s = Array.from(document.querySelectorAll('h1'));
+                for (const el of h1s) {
+                  const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (text.length >= 2) return text.slice(0, 80);
+                }
+                const meta =
+                  document.querySelector('meta[name="description"]')?.getAttribute('content') ||
+                  document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+                  '';
+                const cleanMeta = meta.replace(/\s+/g, ' ').trim();
+                return cleanMeta ? cleanMeta.slice(0, 80) : '';
+              },
+            }),
+            new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1200)),
+          ]);
+          const val = results?.[0]?.result;
+          return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+
+      const shouldReadHeading = state.settings.aiReadPageHeading !== false;
+      const headings = shouldReadHeading
+        ? await Promise.all(rootItems.map((item) => readPageHeading(item.node)))
+        : rootItems.map(() => undefined);
+
+      const sources = rootItems.map((item, idx) => ({
+        node: item.node,
+        descendants: flattenDescendants(item),
+        heading: headings[idx],
+      }));
+
+      const todos = ws.todos
+        .filter((t) => !t.completed && t.title.trim())
+        .map((t) => t.title.trim().slice(0, 48));
+      const customGroups = state.settings.smartGroupRules
+        .filter((r) => r.enabled && r.name.trim())
+        .map((r) => r.name.trim());
+      const manualDividers = ws.dividers
+        .filter((d) => !d.autoGenerated && d.label && d.label.trim())
+        .map((d) => d.label!.trim());
+
+      try {
+        const payload = buildSanitizedAiPayload(sources);
+        const sections = await requestDeepSeekOrganize(
+          apiKey,
+          {
+            workspaceName: ws.name,
+            todos,
+            customGroups,
+            manualDividers,
+          },
+          payload,
+        );
+        return { ok: true, sections };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'DeepSeek AI 整理失败',
+        };
+      }
+    }
+
+    case 'APPLY_AI_ORGANIZE_WORKSPACE': {
+      const ws = findWorkspaceById(msg.workspaceId);
+      if (!ws) return { ok: false };
+      const result = applyAiSectionsToWorkspace(
+        ws,
+        getWorkspaceTabs(ws.id),
+        msg.sections,
+        () => uid('aidiv'),
+      );
+      if (!result.changed) {
+        return { ok: true, groupCount: 0, changed: false };
+      }
+      ws.dividers = result.dividers;
+      ws.rootOrder = result.rootOrder;
+      ws.activeTab = 'tree';
+      ws.collapsed = false;
+      ws.updatedAt = Date.now();
+
+      await syncWorkspaceChromeTabOrder(ws);
+      persistAndBroadcast(true);
+      return { ok: true, groupCount: result.groupCount, changed: true };
+    }
+
+    case 'TEST_DEEPSEEK_CONNECTION': {
+      return await testDeepSeekConnection(msg.apiKey);
     }
 
     case 'PREVIEW_SMART_ORGANIZE': {
@@ -3562,6 +3770,25 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true, tabId: node.tabId, workspaceId: node.workspaceId };
     }
 
+    case 'SET_DOMAIN_TAG': {
+      if (!setDomainTag(state, msg.host, msg.tag)) return { ok: false, error: '请输入有效域名和 1–80 字的标签名称' };
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'DOMAIN_TAG_REMINDER_ACTION': {
+      if (!respondToDomainReminder(state, msg.host, msg.action)) return { ok: false, error: '无效的提醒操作' };
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'SET_DOMAIN_TAG_REMINDERS_ENABLED': {
+      state.domainTagging ??= sanitizeDomainTagging(undefined);
+      state.domainTagging.enabled = msg.enabled === true;
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
     case 'UPDATE_SETTINGS': {
       state.settings = msg.settings as Settings;
       // Re-evaluate auto-tags for all open tabs
@@ -3585,6 +3812,12 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
     case 'IMPORT_STATE': {
       const incoming = msg.payload as Partial<AppState> | null;
       if (!incoming || typeof incoming !== 'object') return { ok: false, error: '无效的备份文件' };
+      if (incoming.domainTagging) state.domainTagging = sanitizeDomainTagging(incoming.domainTagging);
+      if (Array.isArray(incoming.recentTagEmojis)) {
+        state.recentTagEmojis = incoming.recentTagEmojis
+          .filter(isValidTagEmojiId)
+          .slice(0, MAX_RECENT_TAG_EMOJIS);
+      }
       if (Array.isArray(incoming.archives)) state.archives = incoming.archives;
       if (incoming.settings) {
         const merged = { ...state.settings, ...incoming.settings };

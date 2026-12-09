@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCircle2, Circle, Globe, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useFlipList } from '../shared/motion';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
+import { getTagEmojiLabel, getTagEmojiUrl, isValidTagEmojiId } from '../shared/tagEmojis';
 import { applyTheme } from '../shared/theme';
 import { buildArchivedTree, type ArchivedTreeItem } from '../shared/tree';
 import type { AppState, ArchivedWorkspace } from '../shared/types';
@@ -64,11 +65,31 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
           <Globe size={14} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
         )}
         <span className="arc-link-title">{item.node.title || item.node.url}</span>
-        {item.node.tag && (
-          <span className="tag-pill" data-tone={item.node.tag.tone}>
-            {item.node.tag.label}
+        {item.node.tag ? (
+          <span className="tag-pill" data-tone={item.node.tag.tone} style={{ gap: 3 }}>
+            {item.node.tagEmoji && isValidTagEmojiId(item.node.tagEmoji) && (
+              <img
+                src={getTagEmojiUrl(item.node.tagEmoji)}
+                alt={getTagEmojiLabel(item.node.tagEmoji)}
+                width={13}
+                height={13}
+                style={{ flexShrink: 0, display: 'block' }}
+                draggable={false}
+              />
+            )}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.node.tag.label}</span>
           </span>
-        )}
+        ) : item.node.tagEmoji && isValidTagEmojiId(item.node.tagEmoji) ? (
+          <img
+            src={getTagEmojiUrl(item.node.tagEmoji)}
+            alt={getTagEmojiLabel(item.node.tagEmoji)}
+            title={getTagEmojiLabel(item.node.tagEmoji)}
+            width={15}
+            height={15}
+            style={{ flexShrink: 0, display: 'block' }}
+            draggable={false}
+          />
+        ) : null}
       </a>
       {item.children.length > 0 && (
         <div className="arc-tree-children">{item.children.map(renderBranch)}</div>

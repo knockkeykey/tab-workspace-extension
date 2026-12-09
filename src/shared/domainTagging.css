@@ -1,0 +1,79 @@
+.domain-tag-host {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.domain-tag-hint {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.domain-tag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.domain-tag-actions button {
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.domain-tag-actions button:hover:not(:disabled) { background: var(--bg-surface-hover); }
+.domain-tag-actions button:disabled { opacity: 0.5; cursor: default; }
+.domain-tag-actions button:focus-visible,
+.domain-tag-form input:focus-visible { outline: 2px solid var(--accent-system); outline-offset: 2px; }
+
+.domain-tag-form { margin-top: 10px; min-width: 0; }
+.domain-tag-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 500; }
+.domain-tag-form input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  caret-color: var(--accent-system);
+  font: inherit;
+}
+.domain-tag-form input::placeholder { color: var(--text-secondary); }
+.domain-tag-error { margin-top: 8px; color: var(--text-primary); font-size: 12px; }
+.domain-tag-status { margin-top: 10px; color: var(--text-primary); font-size: 12px; }
+
+.domain-tag-reminder {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+}
+.domain-tag-reminder h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+
+.domain-tag-rules { margin: 0; padding: 4px 16px 16px; font-size: 12px; line-height: 1.65; }
+.domain-tag-rules > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 16px; margin-top: 12px; }
+.domain-tag-rules dt { font-weight: 500; }
+.domain-tag-rules dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.domain-tag-management { padding: 0 16px 16px; border-top: 1px solid var(--border-hairline); }
+.domain-tag-management h3 { margin: 20px 0 8px; font-size: 13px; font-weight: 600; }
+.domain-tag-setting-row { padding: 10px 0; border-bottom: 1px solid var(--border-hairline); }
+.domain-tag-setting-summary { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; }
+.domain-tag-setting-summary > span { overflow-wrap: anywhere; min-width: 0; }
+
+@media (max-width: 520px) {
+  .domain-tag-rules > div { grid-template-columns: 1fr; gap: 3px; }
+}

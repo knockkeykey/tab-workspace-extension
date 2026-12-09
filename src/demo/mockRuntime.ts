@@ -1,6 +1,7 @@
 import { collectSubtreeIds, removeTabFromTree } from '../shared/tree';
 import { planSmartOrganize } from '../shared/smartOrganize';
 import { applyHistoryEntry, createHistoryEntry, HISTORY_LABELS, historyStatus, recordHistory, type HistoryData } from '../shared/history';
+import { normalizeTagEmojiId, pushRecentTagEmoji } from '../shared/tagEmojis';
 import type { MockRuntimeBridge } from '../shared/runtime';
 import type {
   AppState,
@@ -24,6 +25,7 @@ import {
   sanitizeSedentaryConfig,
 } from '../shared/widgets';
 import { DEMO_ICONS } from './demoIcons';
+import { refreshDomainTags, respondToDomainReminder, sanitizeDomainTagging, setDomainTag } from '../shared/domainTagging';
 
 const COLORS: WorkspaceColorId[] = ['blue', 'purple', 'teal', 'orange', 'green', 'indigo', 'pink', 'red'];
 
@@ -52,6 +54,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
   };
 
   const emitState = () => {
+    refreshDomainTags(state);
     state.history = historyStatus(history);
     emit({ type: 'STATE_UPDATED', state: cloneState(state) });
   };
@@ -74,6 +77,22 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
 
   const executeMessage = async <T = { ok: boolean }>(msg: RuntimeMessage): Promise<T> => {
     switch (msg.type) {
+      case 'SET_DOMAIN_TAG': {
+        const ok = setDomainTag(state, msg.host, msg.tag);
+        if (ok) emitState();
+        return { ok } as T;
+      }
+      case 'DOMAIN_TAG_REMINDER_ACTION': {
+        const ok = respondToDomainReminder(state, msg.host, msg.action);
+        if (ok) emitState();
+        return { ok } as T;
+      }
+      case 'SET_DOMAIN_TAG_REMINDERS_ENABLED': {
+        state.domainTagging ??= sanitizeDomainTagging(undefined);
+        state.domainTagging.enabled = msg.enabled;
+        emitState();
+        return { ok: true } as T;
+      }
       case 'UNDO':
       case 'REDO': {
         const direction = msg.type === 'UNDO' ? 'undo' : 'redo';
@@ -171,14 +190,20 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
-      case 'RETURN_FROM_EXTERNAL_TAB': {
-        const id = state.externalReturnTargets?.[msg.windowId];
+      case 'RETURN_TO_RECENT_TAB': {
+        const list = state.recentReturnTabs?.[msg.windowId] ?? [];
+        const id = msg.tabId !== undefined ? (list.includes(msg.tabId) ? msg.tabId : undefined) : list[0];
         const target = id === undefined ? undefined : state.tabs[id];
         if (!target || target.windowId !== msg.windowId) return { ok: false, error: '原标签页已关闭' } as T;
+        const prevActive = Object.values(state.tabs).find(t => t.windowId === msg.windowId && t.active)?.tabId;
         for (const tab of Object.values(state.tabs)) {
           if (tab.windowId === msg.windowId) tab.active = tab.tabId === id;
         }
-        delete state.externalReturnTargets![msg.windowId];
+        const nextList = [
+          ...(prevActive !== undefined && prevActive !== id ? [prevActive] : []),
+          ...list.filter(tabId => tabId !== id && tabId !== prevActive),
+        ].slice(0, 8);
+        state.recentReturnTabs = { ...(state.recentReturnTabs ?? {}), [msg.windowId]: nextList };
         emitState();
         emit({ type: 'LOCATE_TAB_EFFECT', tabId: target.tabId, workspaceId: target.workspaceId, windowId: msg.windowId });
         return { ok: true } as T;
@@ -253,13 +278,16 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         if (!parent) return { ok: false } as T;
         const id = nextTabId++;
         if (!sibling) parent.collapsed = false;
+        const childOrder = Object.values(state.tabs).filter(tab =>
+          tab.parentTabId === parent.tabId && tab.workspaceId === parent.workspaceId &&
+          tab.windowId === parent.windowId).reduce((max, tab) => Math.max(max, tab.order), 0) + 1;
         state.tabs[id] = {
           tabId: id,
           windowId: parent.windowId,
           workspaceId: parent.workspaceId,
           parentTabId: sibling ? parent.parentTabId : parent.tabId,
           createdFrom: sibling ? { tabId: parent.tabId, title: parent.title } : undefined,
-          order: parent.order + 0.001,
+          order: sibling ? parent.order + 0.001 : childOrder,
           url: 'https://developer.mozilla.org',
           title: sibling ? '新标签页' : `子页面 · 来自 ${parent.title.slice(0, 14)}`,
           favIconUrl: parent.favIconUrl ?? DEMO_ICONS.mdn,
@@ -316,6 +344,20 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         const tab = state.tabs[msg.tabId];
         if (tab) {
           tab.manualTag = msg.tag;
+          emitState();
+        }
+        return { ok: true } as T;
+      }
+
+      case 'SET_TAB_EMOJI': {
+        const tab = state.tabs[msg.tabId];
+        if (tab) {
+          const emoji = msg.emoji === null ? null : normalizeTagEmojiId(msg.emoji);
+          if (msg.emoji !== null && !emoji) return { ok: false } as T;
+          tab.tagEmoji = emoji;
+          if (emoji) {
+            state.recentTagEmojis = pushRecentTagEmoji(state.recentTagEmojis, emoji);
+          }
           emitState();
         }
         return { ok: true } as T;

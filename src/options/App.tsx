@@ -5,12 +5,15 @@ import {
   Check,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   GripVertical,
   HelpCircle,
   Monitor,
   Moon,
   Plus,
   RotateCcw,
+  Sparkles,
   Undo2,
   Redo2,
   SlidersHorizontal,
@@ -23,6 +26,7 @@ import { DEFAULT_SMART_GROUP_RULES, DEFAULT_TAG_RULES } from '../shared/tagEngin
 import { applyTheme } from '../shared/theme';
 import type { Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
 import { SettingsEditor } from './settingsEditor';
+import { DomainTagSettings } from './DomainTagSettings';
 import './options.css';
 
 const TONE_LIST: Array<{ value: TagTone; hint: string }> = [
@@ -47,12 +51,51 @@ const HelpTip: React.FC<HelpTipProps> = ({ text, example }) => (
   </span>
 );
 
+const DomainKeywordsInput: React.FC<{
+  keywords?: string[];
+  onCommit: (keywords: string[]) => void;
+}> = ({ keywords, onCommit }) => {
+  const serialized = (keywords ?? []).join(', ');
+  const [draft, setDraft] = useState(serialized);
+  useEffect(() => {
+    setDraft(serialized);
+  }, [serialized]);
+
+  const commit = () => {
+    const parsed = draft
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onCommit(parsed);
+  };
+
+  return (
+    <input
+      className="rule-input sg-domains-input"
+      placeholder="例如：figma.com, github.com, notion.so"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          commit();
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+    />
+  );
+};
+
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState('');
   const [sidePanelSettingsError, setSidePanelSettingsError] = useState(false);
   const [expandedRuleIds, setExpandedRuleIds] = useState<Set<string>>(new Set());
   const [tonePickerRuleId, setTonePickerRuleId] = useState<string | null>(null);
+  const [showDeepSeekKey, setShowDeepSeekKey] = useState(false);
+  const [deepseekTesting, setDeepseekTesting] = useState(false);
+  const [deepseekTestResult, setDeepseekTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [highlightAiSection, setHighlightAiSection] = useState(false);
   const [draggedRuleId, setDraggedRuleId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(
     null
@@ -118,6 +161,40 @@ export const App: React.FC = () => {
     document.addEventListener('click', handleDocClick);
     return () => document.removeEventListener('click', handleDocClick);
   }, [tonePickerRuleId]);
+
+  useEffect(() => {
+    if (!settings) return;
+    if (window.location.hash === '#ai-organize') {
+      const el = document.getElementById('ai-organize');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightAiSection(true);
+        const timer = setTimeout(() => setHighlightAiSection(false), 2200);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [Boolean(settings)]);
+
+  const handleTestDeepSeek = async () => {
+    if (!settings) return;
+    setDeepseekTesting(true);
+    setDeepseekTestResult(null);
+    try {
+      const res = await sendMessage<{ ok: boolean; error?: string }>({
+        type: 'TEST_DEEPSEEK_CONNECTION',
+        apiKey: settings.deepseekApiKey ?? '',
+      });
+      if (res?.ok) {
+        setDeepseekTestResult({ ok: true, text: '连接成功，DeepSeek API 可用' });
+      } else {
+        setDeepseekTestResult({ ok: false, text: res?.error || '连接失败，请检查 API Key' });
+      }
+    } catch {
+      setDeepseekTestResult({ ok: false, text: '测试请求失败，请检查网络' });
+    } finally {
+      setDeepseekTesting(false);
+    }
+  };
 
   const changeSettings = (next: Settings, group?: string) => {
     editor.current?.update(next, group);
@@ -405,6 +482,8 @@ export const App: React.FC = () => {
           </div>
         </section>
 
+        <DomainTagSettings />
+
         {/* 2. Auto Tagging Rules (Decoupled from Smart Grouping) */}
         <section className="opt-section">
           <div className="opt-section-head">
@@ -680,25 +759,167 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* 3. Smart Grouping (Manual-Only Section) */}
+        {/* 3. Workspace Organize, Noise Cleanup & AI Organize */}
         <section className="opt-section">
           <div className="opt-section-title">
-            智能整理规则
+            工作区整理、清理与 AI 规则
             <HelpTip
-              text="仅在侧边栏「未分组」区域手动点击「智能整理」按钮时生效，不会自动移动或拆走已有工作区中的标签。"
+              text="清晰展示工作区内整理、噪音清理与 DeepSeek AI 整理的生效规则，并支持自定义常用分组映射。"
             />
           </div>
-          <div className="opt-card opt-card-visible" data-ws-color="blue">
+
+          <div className="opt-card opt-card-visible madlibs-card" data-ws-color="blue">
+            {/* 3.1 Workspace Organize Rules (Fill-in-the-blank prose) */}
+            <div className="madlibs-block">
+              <div className="madlibs-block-title">工作区内部整理规则</div>
+              <p className="madlibs-prose">
+                点击工作区整理时，默认依次按
+                <span className="inline-blank">自定义分组规则</span>
+                →
+                <span className="inline-blank">单个标签</span>
+                →
+                <span className="inline-blank">站点与仓库路径</span>
+                归组，并自动生成带标题的分隔线。遇到你手动命名过的分隔线时
+                <span className="inline-blank is-safe">保留区块边界</span>
+                ，父子标签树
+                <span className="inline-blank is-safe">整棵移动不拆散</span>
+                ；也可在整理菜单中临时切换「按标签」「按域名」或「按最近活跃」。
+              </p>
+            </div>
+
+            <div className="madlibs-divider" />
+
+            {/* 3.2 Noise Cleanup Rules (Interactive Fill-in-the-blank) */}
+            <div className="madlibs-block">
+              <div className="madlibs-block-title">噪音清理规则（独立功能）</div>
+              <p className="madlibs-prose">
+                点击工作区「清理」按钮时，会先列出候选清单供你确认关闭（支持撤销）。
+                <strong>重复链接</strong>与<strong>空白 / 报错 / 登录回调页</strong>默认
+                <span className="inline-blank is-checked">勾选关闭</span>
+                ；<strong>搜索结果页</strong>与超过
+                <select
+                  className="inline-blank-select"
+                  aria-label="长期未访问天数阈值"
+                  value={settings.cleanupStaleDays}
+                  onChange={(e) =>
+                    changeSettings({
+                      ...settings,
+                      cleanupStaleDays: Number(e.target.value) || 7,
+                    })
+                  }
+                >
+                  <option value={3}>3 天</option>
+                  <option value={7}>7 天</option>
+                  <option value={14}>14 天</option>
+                  <option value={30}>30 天</option>
+                </select>
+                未访问的页面默认
+                <span className="inline-blank">不勾选</span>
+                。以下标签自动受保护，绝不会列入清理：
+                <span className="inline-blank is-safe">当前活跃</span>
+                <span className="inline-blank is-safe">播放声音中</span>
+                <span className="inline-blank is-safe">已手动打标签</span>
+                <span className="inline-blank is-safe">含有子标签的父页</span>
+                。
+              </p>
+            </div>
+
+            <div className="madlibs-divider" />
+
+            {/* 3.3 DeepSeek AI Organize (Interactive Fill-in-the-blank) */}
+            <div
+              id="ai-organize"
+              className={`madlibs-block ${highlightAiSection ? 'is-highlighted' : ''}`}
+            >
+              <div className="madlibs-block-title">
+                <Sparkles size={13} />
+                DeepSeek AI 语义整理
+              </div>
+              <p className="madlibs-prose">
+                填入你的 DeepSeek API Key
+                <span className="inline-blank-input-wrap">
+                  <input
+                    className="inline-blank-input"
+                    type={showDeepSeekKey ? 'text' : 'password'}
+                    placeholder="sk-..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={settings.deepseekApiKey ?? ''}
+                    onChange={(e) => {
+                      setDeepseekTestResult(null);
+                      changeSettings(
+                        { ...settings, deepseekApiKey: e.target.value },
+                        'deepseekApiKey'
+                      );
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="inline-blank-icon-btn"
+                    title={showDeepSeekKey ? '隐藏 Key' : '显示 Key'}
+                    onClick={() => setShowDeepSeekKey((v) => !v)}
+                  >
+                    {showDeepSeekKey ? <EyeOff size={12} /> : <Eye size={12} />}
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  className="inline-blank-action"
+                  disabled={deepseekTesting || !(settings.deepseekApiKey ?? '').trim()}
+                  onClick={handleTestDeepSeek}
+                >
+                  {deepseekTesting ? '测试中…' : '测试连接'}
+                </button>
+                后，即可在工作区整理菜单中使用 <strong>AI 语义整理</strong>（固定模型{' '}
+                <span className="inline-blank">deepseek-chat</span>
+                ）。请求时<strong>仅发送</strong>当前工作区根标签的
+                <span className="inline-blank">标题</span>
+                <span className="inline-blank">精简站点与路由</span>
+                <span className="inline-blank">已有标签</span>
+                <span className="inline-blank">子树摘要</span>
+                以及工作区的
+                <span className="inline-blank">待办与分组锚点</span>
+                ，并
+                <select
+                  className="inline-blank-select"
+                  aria-label="是否读取未休眠页面主标题辅助 AI 识别"
+                  value={settings.aiReadPageHeading !== false ? 'on' : 'off'}
+                  onChange={(e) =>
+                    changeSettings({
+                      ...settings,
+                      aiReadPageHeading: e.target.value === 'on',
+                    })
+                  }
+                >
+                  <option value="on">开启</option>
+                  <option value="off">关闭</option>
+                </select>
+                读取未休眠页面的主标题（<code>h1</code> / 描述，最多 80 字）辅助识别；
+                <strong>绝不读取网页正文，自动剔除 URL 参数与 Token</strong>。生成方案后会先弹窗预览，支持直接改名或挪组后再应用。
+              </p>
+              {deepseekTestResult && (
+                <div
+                  className={`deepseek-test-status ${deepseekTestResult.ok ? 'is-ok' : 'is-err'}`}
+                >
+                  {deepseekTestResult.text}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="opt-card opt-card-visible" data-ws-color="blue" style={{ marginTop: 12 }}>
             {/* Smart Group Mappings */}
             <div className="sg-subhead">
               <span className="field-label-row">
-                分组映射规则
+                自定义分组映射规则
                 <HelpTip
-                  text="配置点击「智能整理」时，每个新工作区包含哪些标签。多个细分标签可归入同一个工作区，无需重复写 URL 正则。"
-                  example="例如：「ONES」工作区勾选 ones-缺陷、ones-子任务、ones-需求、ONES"
+                  text="同一套规则同时用于两处：在「未分组」智能整理时新建同名工作区；在「工作区内」整理时合并为同名分组区块。"
+                  example="例如：「需求研发」勾选 ONES/设计稿 标签，或直接填域名 figma.com, github.com"
                 />
               </span>
-              <span className="opt-section-hint">点击下方标签勾选归属关系（仅手动点击智能整理时生效）</span>
+              <span className="opt-section-hint">
+                同时生效于「未分组智能整理」与「工作区内整理」，可勾选标签或直接补充域名关键词
+              </span>
             </div>
 
             {settings.smartGroupRules.map((group) => (
@@ -709,7 +930,7 @@ export const App: React.FC = () => {
                 <div className="sg-item-top">
                   <input
                     className="rule-input sg-name-input"
-                    placeholder="工作区名称"
+                    placeholder="分组 / 工作区名称"
                     value={group.name}
                     onChange={(e) => updateSmartGroup(group.id, { name: e.target.value })}
                   />
@@ -733,7 +954,7 @@ export const App: React.FC = () => {
 
                 <div className="sg-tags-pool">
                   {settings.tagRules.length === 0 ? (
-                    <span className="sg-empty-hint">请先在上方添加至少一条标签规则</span>
+                    <span className="sg-empty-hint">请先在上方添加至少一条标签规则，或在下方直接填域名关键词</span>
                   ) : (
                     settings.tagRules.map((tr) => {
                       const selected = group.tagRuleIds.includes(tr.id);
@@ -750,6 +971,14 @@ export const App: React.FC = () => {
                       );
                     })
                   )}
+                </div>
+
+                <div className="sg-domains-row">
+                  <span className="sg-domains-label">域名关键词（可选，逗号分隔）：</span>
+                  <DomainKeywordsInput
+                    keywords={group.domainKeywords}
+                    onCommit={(domainKeywords) => updateSmartGroup(group.id, { domainKeywords })}
+                  />
                 </div>
               </div>
             ))}
