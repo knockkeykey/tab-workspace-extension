@@ -75,7 +75,7 @@ export class ExternalTabReturn {
 
   created(tab: chrome.tabs.Tab): void {
     if (tab.id === undefined) return;
-    if (tab.active) {
+    if (tab.active && !this.mru[tab.windowId]?.includes(tab.id)) {
       this.activated(tab.id, tab.windowId);
     }
   }

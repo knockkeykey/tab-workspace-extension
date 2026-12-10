@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
   Check,
   Download,
   ExternalLink,
@@ -27,6 +28,8 @@ import { applyTheme } from '../shared/theme';
 import type { Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
 import { SettingsEditor } from './settingsEditor';
 import { DomainTagSettings } from './DomainTagSettings';
+import { SnapshotSettings } from './SnapshotSettings';
+import { UsageGuide } from './UsageGuide';
 import './options.css';
 
 const TONE_LIST: Array<{ value: TagTone; hint: string }> = [
@@ -87,6 +90,8 @@ const DomainKeywordsInput: React.FC<{
 };
 
 export const App: React.FC = () => {
+  const [locationHash, setLocationHash] = useState(window.location.hash);
+  const activeTab = locationHash === '#guide' ? 'guide' : 'settings';
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState('');
   const [sidePanelSettingsError, setSidePanelSettingsError] = useState(false);
@@ -105,6 +110,12 @@ export const App: React.FC = () => {
   const statusTimer = useRef<ReturnType<typeof setTimeout>>();
   const undoShortcut = navigator.platform.includes('Mac') ? '⌘Z' : 'Ctrl+Z';
   const redoShortcut = navigator.platform.includes('Mac') ? '⇧⌘Z' : 'Ctrl+Shift+Z';
+
+  useEffect(() => {
+    const updateHash = () => setLocationHash(window.location.hash);
+    window.addEventListener('hashchange', updateHash);
+    return () => window.removeEventListener('hashchange', updateHash);
+  }, []);
 
   const flashStatus = (message: string) => {
     clearTimeout(statusTimer.current);
@@ -141,6 +152,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (activeTab !== 'settings') return;
       if (event.defaultPrevented || event.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
@@ -153,7 +165,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     if (!tonePickerRuleId) return;
@@ -163,17 +175,15 @@ export const App: React.FC = () => {
   }, [tonePickerRuleId]);
 
   useEffect(() => {
-    if (!settings) return;
-    if (window.location.hash === '#ai-organize') {
-      const el = document.getElementById('ai-organize');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        setHighlightAiSection(true);
-        const timer = setTimeout(() => setHighlightAiSection(false), 2200);
-        return () => clearTimeout(timer);
-      }
-    }
-  }, [Boolean(settings)]);
+    if (!settings || activeTab !== 'settings') return;
+    const id = locationHash.slice(1);
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(id)?.scrollIntoView({ block: 'start' });
+    });
+    setHighlightAiSection(id === 'ai-organize');
+    const timer = setTimeout(() => setHighlightAiSection(false), 2200);
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [Boolean(settings), locationHash, activeTab]);
 
   const handleTestDeepSeek = async () => {
     if (!settings) return;
@@ -382,7 +392,8 @@ export const App: React.FC = () => {
             <h1 className="opt-title">TabSpace 设置</h1>
             <p className="opt-subtitle">自动标签、智能分组、重复链接拦截与本地备份</p>
           </div>
-          <div className="opt-history">
+          <div className="opt-history" hidden={activeTab !== 'settings'}>
+            <a className="btn-secondary" href="#snapshots">快照与恢复</a>
             <span className="opt-status" role="status" aria-live="polite">{status || '修改即时生效'}</span>
             <button
               type="button"
@@ -409,8 +420,34 @@ export const App: React.FC = () => {
           </div>
         </header>
 
+        <nav className="opt-tabs" role="tablist" aria-label="设置与使用指南"
+          onKeyDown={event => {
+            const ids = ['settings', 'guide'];
+            const index = ids.indexOf(activeTab);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1
+              : event.key === 'ArrowRight' ? (index + 1) % 2
+              : event.key === 'ArrowLeft' ? (index + 1) % 2 : null;
+            if (next === null) return;
+            event.preventDefault();
+            window.location.hash = ids[next];
+            document.getElementById(`opt-tab-${ids[next]}`)?.focus();
+          }}>
+          <button type="button" role="tab" id="opt-tab-settings" aria-controls="opt-panel-settings"
+            aria-selected={activeTab === 'settings'} tabIndex={activeTab === 'settings' ? 0 : -1}
+            onClick={() => { window.location.hash = 'settings'; }}><SlidersHorizontal size={15} />设置</button>
+          <button type="button" role="tab" id="opt-tab-guide" aria-controls="opt-panel-guide"
+            aria-selected={activeTab === 'guide'} tabIndex={activeTab === 'guide' ? 0 : -1}
+            onClick={() => { window.location.hash = 'guide'; }}><BookOpen size={15} />使用指南</button>
+        </nav>
+
+        <div className="opt-tab-panel" role="tabpanel" id="opt-panel-guide" aria-labelledby="opt-tab-guide"
+          hidden={activeTab !== 'guide'} tabIndex={0}>
+          <UsageGuide />
+        </div>
+        <div className="opt-settings-panel opt-tab-panel" role="tabpanel" id="opt-panel-settings"
+          aria-labelledby="opt-tab-settings" hidden={activeTab !== 'settings'} tabIndex={0}>
         {/* 1. Appearance & Display */}
-        <section className="opt-section">
+        <section className="opt-section" id="appearance">
           <div className="opt-section-title">外观与显示</div>
           <div className="opt-card">
             <div className="opt-row">
@@ -485,7 +522,7 @@ export const App: React.FC = () => {
         <DomainTagSettings />
 
         {/* 2. Auto Tagging Rules (Decoupled from Smart Grouping) */}
-        <section className="opt-section">
+        <section className="opt-section" id="auto-tags">
           <div className="opt-section-head">
             <div className="opt-section-title">
               自动打标签规则
@@ -760,7 +797,7 @@ export const App: React.FC = () => {
         </section>
 
         {/* 3. Workspace Organize, Noise Cleanup & AI Organize */}
-        <section className="opt-section">
+        <section className="opt-section" id="organize-rules">
           <div className="opt-section-title">
             工作区整理、清理与 AI 规则
             <HelpTip
@@ -1002,7 +1039,7 @@ export const App: React.FC = () => {
         </section>
 
         {/* 4. Deduplication & Reminders */}
-        <section className="opt-section">
+        <section className="opt-section" id="links-reminders">
           <div className="opt-section-title">
             重复链接与提醒
             <HelpTip text="控制重复打开相同网页时的自动跳转去重行为，以及工作区待办到期前的系统桌面提醒。" />
@@ -1012,7 +1049,7 @@ export const App: React.FC = () => {
               <div>
                 <div className="opt-row-title" id="dedup-label">重复链接自动定位</div>
                 <div className="opt-row-desc" id="dedup-description">
-                  默认关闭。开启后，在同一窗口打开重复链接时，关闭新标签并跳转到已有页面
+                  默认关闭。开启后，在同一窗口、同一工作区打开重复链接时，关闭新标签并跳转到已有页面
                 </div>
               </div>
               <button
@@ -1079,8 +1116,10 @@ export const App: React.FC = () => {
           </div>
         </section>
 
+        <SnapshotSettings />
+
         {/* 5. Backup */}
-        <section className="opt-section">
+        <section className="opt-section" id="backup">
           <div className="opt-section-title">本地数据备份</div>
           <div className="opt-card">
             <div className="opt-row">
@@ -1138,6 +1177,7 @@ export const App: React.FC = () => {
             演示示例
           </button>
         </footer>
+        </div>
       </div>
     </div>
   );

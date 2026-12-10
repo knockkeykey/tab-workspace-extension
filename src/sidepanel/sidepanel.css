@@ -156,6 +156,28 @@
   color: var(--accent-system);
 }
 
+.icon-btn.sp-playing-button {
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out),
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.sp-actions .sp-playing-button[data-presence="entering"],
+.sp-actions .sp-playing-button[data-presence="exiting"] {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+@starting-style {
+  .sp-actions .sp-playing-button[data-presence="open"] {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
 .sp-playing-count {
   position: absolute;
   top: -2px;
@@ -625,8 +647,146 @@
   right: 0;
   border-radius: var(--radius-row);
   pointer-events: none;
-  z-index: -1;
+  z-index: -2;
   transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+/* Whole-row soft bottom-anchored sound-wave background for audible (unmuted) tabs */
+.tab-audio-wave-bg {
+  --audio-wave-tint-bottom: 0.08;
+  --audio-wave-fill-1: 0.24;
+  --audio-wave-fill-2: 0.17;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--row-bg-left);
+  right: 0;
+  border-radius: var(--radius-row);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: -1;
+  background: linear-gradient(
+    180deg,
+    transparent 38%,
+    rgba(var(--ws-rgb, 0, 122, 255), var(--audio-wave-tint-bottom)) 100%
+  );
+  animation: tabAudioWaveIn 260ms var(--ease-out) both;
+}
+
+.tab-row.is-active .tab-audio-wave-bg {
+  top: 1.5px;
+  bottom: 1.5px;
+  left: calc(var(--row-bg-left) + 1.5px);
+  right: 1.5px;
+  border-radius: calc(var(--radius-row) - 1px);
+  --audio-wave-tint-bottom: 0.05;
+  --audio-wave-fill-1: 0.26;
+  --audio-wave-fill-2: 0.19;
+}
+
+:root[data-theme="dark"] .tab-audio-wave-bg,
+[data-theme="dark"] .tab-audio-wave-bg {
+  --audio-wave-tint-bottom: 0.11;
+  --audio-wave-fill-1: 0.3;
+  --audio-wave-fill-2: 0.22;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .tab-audio-wave-bg {
+    --audio-wave-tint-bottom: 0.11;
+    --audio-wave-fill-1: 0.3;
+    --audio-wave-fill-2: 0.22;
+  }
+}
+
+.tab-audio-wave-layer {
+  position: absolute;
+  inset: 0 -2px -1px -2px;
+  display: block;
+  transform-origin: center bottom;
+  filter: blur(0.6px);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+}
+
+.tab-audio-wave-svg {
+  display: block;
+  width: 200%;
+  height: 100%;
+  will-change: transform;
+}
+
+.tab-audio-wave-layer-1 {
+  animation: tabAudioWavePulse1 1.8s ease-in-out infinite;
+}
+
+.tab-audio-wave-layer-1 .tab-audio-wave-svg {
+  animation: tabAudioWaveFlowLeft 3.4s linear infinite;
+}
+
+.tab-audio-wave-layer-1 .tab-audio-wave-fill {
+  fill: rgba(var(--ws-rgb, 0, 122, 255), var(--audio-wave-fill-1));
+}
+
+.tab-audio-wave-layer-2 {
+  animation: tabAudioWavePulse2 2.4s ease-in-out infinite;
+}
+
+.tab-audio-wave-layer-2 .tab-audio-wave-svg {
+  animation: tabAudioWaveFlowRight 4.8s linear infinite;
+}
+
+.tab-audio-wave-layer-2 .tab-audio-wave-fill {
+  fill: rgba(var(--ws-rgb, 0, 122, 255), var(--audio-wave-fill-2));
+}
+
+@keyframes tabAudioWaveIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tabAudioWaveFlowLeft {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes tabAudioWaveFlowRight {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tabAudioWavePulse1 {
+  0%, 100% {
+    transform: scaleY(0.72);
+    opacity: 0.86;
+  }
+  50% {
+    transform: scaleY(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes tabAudioWavePulse2 {
+  0%, 100% {
+    transform: scaleY(1.14);
+    opacity: 0.82;
+  }
+  50% {
+    transform: scaleY(0.7);
+    opacity: 1;
+  }
 }
 
 .tree-children > .tree-branch > .tab-row::before {
@@ -2130,45 +2290,18 @@
 /* Right-side Quick-Drop Workspace Dock (beside .sp-content, never overlapping tabs) */
 .quick-drop-dock {
   flex-shrink: 0;
-  width: clamp(136px, 38%, 172px);
+  width: clamp(168px, 48%, 240px);
   margin: 10px 10px 10px 0;
   z-index: 60;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 9px;
+  padding: 8px 6px;
   border-radius: 16px;
   background: var(--bg-elevated);
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   border: 0.5px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
-}
-
-.quick-drop-header {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 2px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-  transition: color 0.14s ease;
-}
-
-.quick-drop-dock.has-hover .quick-drop-header {
-  color: var(--ws-accent, var(--accent-system));
-}
-
-.quick-drop-header-icon {
-  flex-shrink: 0;
-}
-
-.quick-drop-header-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .quick-drop-chips {
@@ -2186,7 +2319,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 7px 9px;
+  padding: 7px;
   border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
@@ -2225,9 +2358,9 @@
 .quick-drop-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 .quick-drop-count {
@@ -3933,6 +4066,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .icon-btn.sp-playing-button {
+    transform: none;
+    transition: opacity var(--motion-instant) var(--ease-out);
+  }
+
   /* Keep gentle opacity feedback for comprehension; remove spatial movement and ambient loops */
   .popover-menu,
   .tab-popover,
@@ -3966,7 +4104,10 @@
   }
 
   .todo-check,
-  .sp-playing-button svg {
+  .sp-playing-button svg,
+  .tab-audio-wave-bg,
+  .tab-audio-wave-layer,
+  .tab-audio-wave-svg {
     animation: none !important;
   }
 }
@@ -4325,4 +4466,22 @@
   border-color: var(--border-strong);
   color: var(--text-primary);
   outline: none;
+}
+
+/* A fixed tab keeps its existing appearance with a persistent, compact marker. */
+.tab-position-pin {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--ws-accent, var(--text-secondary));
+}
+
+.tab-quick-close:disabled,
+.tab-popover .popover-item:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.tab-popover .popover-item:disabled:hover {
+  background: transparent;
 }

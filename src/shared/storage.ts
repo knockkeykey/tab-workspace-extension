@@ -195,6 +195,12 @@ export async function loadAppState(): Promise<AppState> {
   };
 }
 
-export async function saveAppState(state: AppState): Promise<void> {
-  await chrome.storage.local.set({ [STORAGE_KEY]: state });
+let pendingSave: Promise<void> = Promise.resolve();
+export function saveAppState(state: AppState): Promise<void> {
+  // Capture now, then write in call order. A delayed older browser event must
+  // never finish after a newer close/move and put the old layout back on disk.
+  const snapshot = JSON.parse(JSON.stringify(state)) as AppState;
+  const write = pendingSave.then(() => chrome.storage.local.set({ [STORAGE_KEY]: snapshot }));
+  pendingSave = write.catch(() => {});
+  return write;
 }

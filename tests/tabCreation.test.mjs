@@ -9,20 +9,23 @@ const source = await readFile(new URL('../src/background/index.ts', import.meta.
 const { outputFiles } = await build({
   stdin: { contents: source + `\nglobalThis.harness = {
     get state() { return state; },
+    get history() { return history; },
     setState(next) { state = next; initPromise = Promise.resolve(); trackedWindowIds.add(1); },
     initial: createInitialState, message: handleMessage, refresh: tabFromChrome,
     rootRows: buildWorkspaceRootRows,
+    beginMove: beginInternalTabMove,
   };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
 
-function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fail = false, inheritedGroup = false, moveDuringGroup = false } = {}) {
+function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fail = false, inheritedGroup = false, moveDuringGroup = false, interleavedTab } = {}) {
   let onCreated;
   let onUpdated;
   let onNavigationTarget;
   let onMoved;
   const calls = [];
   const timers = [];
+  let groupingFinished = false;
   const event = { addListener() {} };
   const api = new Proxy({}, { get: (_, key) => String(key).startsWith('on') ? event : async () => undefined });
   let created;
@@ -33,11 +36,15 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
       sendMessage: async () => undefined,
       onRemoved: event, onActivated: event, onMoved: { addListener(fn) { onMoved = fn; } }, onAttached: event, onDetached: event,
       query: async () => [{ id: 1, index: 4 }, { id: 2, index: 5 }, { id: 3, index: 6 }],
-      get: async () => ({ ...created }),
+      get: async id => ({ ...(id === interleavedTab?.id ? interleavedTab : created) }),
       create: async props => {
         calls.push(props);
         if (fail) throw new Error('creation refused');
         created = { id: 10, windowId: props.windowId ?? 1, index: props.index ?? 7, url: 'chrome://newtab/', title: '新标签页', groupId: -1 };
+        if (interleavedTab) {
+          await onCreated({ ...interleavedTab });
+          await onUpdated(interleavedTab.id, { title: interleavedTab.title }, { ...interleavedTab });
+        }
         if (eventTiming === 'before') await onCreated(created);
         return created;
       },
@@ -47,6 +54,7 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
         // Deliberately put the browser copy last: tree placement must be explicit.
         created = { id: 10, windowId: 1, index: 99, url: 'https://example.com',
           title: '副本', groupId: -1, openerTabId: tabId };
+        if (interleavedTab) await onCreated({ ...interleavedTab });
         if (eventTiming === 'before') await onCreated(created);
         return created;
       }, group: async () => {
@@ -81,10 +89,10 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
     updated: (tab, change = { status: 'loading' }) => { created = { ...tab }; return onUpdated(tab.id, change, { ...tab }); },
     navigationTarget: details => onNavigationTarget(details),
     moved: (tabId, toIndex) => onMoved(tabId, { toIndex }),
-    finishGrouping: () => timers.filter(timer => timer.delay === 400).forEach(timer => timer.fn()),
+    finishGrouping: () => { groupingFinished = true; timers.filter(timer => timer.delay === 400).forEach(timer => timer.fn()); },
     inheritedUpdate: () => {
-      created.groupId = 7;
-      return onUpdated(10, { groupId: 7 }, { ...created });
+      if (groupingFinished) created.groupId = 7;
+      return onUpdated(10, { groupId: 7 }, { ...created, groupId: 7 });
     } };
 }
 
@@ -96,6 +104,34 @@ function visibleTabRows(h, workspaceId) {
     ws?.dividers ?? [], ws?.rootOrder ?? [],
   )).flatMap(row => row.kind === 'tab' ? flatten(row.item) : [row.divider.id]);
 }
+
+for (const type of ['CREATE_WORKSPACE_TAB', 'CREATE_CHILD_TAB', 'CREATE_SIBLING_TAB', 'DUPLICATE_TAB']) {
+  test(`concurrent browser creation keeps its native workspace during ${type}`, async () => {
+    const { h } = setup({ interleavedTab: { id: 20, windowId: 1, index: 9, groupId: 8,
+      url: 'https://ones.test/', title: 'ONES', active: false } });
+    h.state.workspaces.push({ ...h.state.workspaces[0], id: 'other', chromeGroupId: 8,
+      name: 'ONES', dividers: [], rootOrder: [] });
+    const result = await h.message({ type, workspaceId: 'ws', parentTabId: 1, sourceTabId: 1, tabId: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(h.state.tabs[20].workspaceId, 'other');
+    assert.equal(h.state.tabs[20].parentTabId, null);
+    assert.equal(h.state.tabs[10].workspaceId, 'ws');
+    assert.ok(!h.state.workspaces[0].rootOrder.some(row => row.tabId === 20));
+    assert.ok(!h.history.undo.at(-1).tabs.some(change => change.id === '20'),
+      'undoing the creation must never close the concurrent browser tab');
+    assert.ok(!h.history.undo.at(-1).workspaces.some(change => change.id === 'other'));
+  });
+}
+
+test('a stale opener never transfers a new tab out of its existing native group', async () => {
+  const { h, created } = setup();
+  h.state.workspaces.push({ ...h.state.workspaces[0], id: 'other', chromeGroupId: 8,
+    dividers: [], rootOrder: [] });
+  await created({ id: 20, windowId: 1, index: 9, groupId: 8, openerTabId: 1,
+    url: 'https://ones.test/', active: false });
+  assert.equal(h.state.tabs[20].workspaceId, 'other');
+  assert.equal(h.state.tabs[20].parentTabId, null);
+});
 
 for (const workspaceId of ['ws', null]) {
   for (const shape of ['parent', 'child', 'independent']) {
@@ -323,3 +359,102 @@ for (const eventTiming of ['before', 'after']) {
     });
   }
 }
+
+for (const firstEvent of ['created', 'updated']) {
+  test(`late opener information keeps the GitHub page under its source (${firstEvent})`, async () => {
+    const env = setup();
+    const placeholder = { id: 10, windowId: 1, index: 7, groupId: 7,
+      url: 'about:blank', status: 'loading' };
+    await env[firstEvent](placeholder);
+    const github = { ...placeholder, openerTabId: 2, url: 'https://github.com/basketikun/infinite-canvas', status: 'complete' };
+    await env.updated(github, { url: github.url, status: 'complete' });
+    assert.equal(env.h.state.tabs[10].parentTabId, 2);
+    assert.equal(env.h.state.tabs[10].workspaceId, 'ws');
+    assert.deepEqual(visibleTabRows(env.h, 'ws'), [1, 2, 10, 'divider', 3]);
+  });
+}
+
+for (const scenario of ['existing-child', 'manual-root', 'new-tab', 'cross-window', 'duplicate', 'self']) {
+  test(`late opener resolution respects established placement (${scenario})`, async () => {
+    const env = setup();
+    const tab = { id: 10, windowId: 1, index: 7, groupId: 7,
+      url: scenario === 'new-tab' ? 'chrome://newtab/' : 'about:blank', status: 'loading' };
+    await env.created(tab);
+    const node = env.h.state.tabs[10];
+    if (scenario === 'existing-child') node.parentTabId = 1;
+    if (scenario === 'manual-root') node.url = 'https://github.com/';
+    if (scenario === 'cross-window') env.h.state.tabs[2].windowId = 2;
+    if (scenario === 'duplicate') node.createdFrom = { tabId: 2, title: '来源' };
+    const expectedParent = node.parentTabId;
+    const updated = { ...tab, openerTabId: scenario === 'self' ? 10 : 2,
+      url: 'https://github.com/basketikun/infinite-canvas', status: 'complete' };
+    await env.updated(updated, { url: updated.url, status: 'complete' });
+    assert.equal(env.h.state.tabs[10].parentTabId, expectedParent);
+    assert.equal(env.h.state.tabs[10].workspaceId, 'ws');
+  });
+}
+
+for (const workspaceId of ['ws', null]) for (const type of ['CREATE_SIBLING_TAB', 'CREATE_CHILD_TAB', 'DUPLICATE_TAB']) {
+  test(`creating from a fixed page retains its hierarchy without pinning the new page (${workspaceId}, ${type})`, async () => {
+    const { h } = setup({ workspaceId });
+    await h.message({ type: 'SET_TAB_POSITION_PINNED', tabId: 1, pinned: true });
+    const message = type === 'CREATE_CHILD_TAB' ? { type, parentTabId: 1 }
+      : type === 'CREATE_SIBLING_TAB' ? { type, sourceTabId: 1 } : { type, tabId: 1 };
+    assert.equal((await h.message(message)).ok, true);
+    assert.equal(h.state.tabs[1].positionPinned, true);
+    assert.equal(h.state.tabs[1].parentTabId, null);
+    assert.equal(h.state.tabs[1].workspaceId, workspaceId);
+    assert.equal(Boolean(h.state.tabs[10].positionPinned), false);
+  });
+}
+
+for (const sourceEvent of ['navigation-target', 'updated-opener']) {
+  test(`late source event cannot reparent a fixed provisional tab (${sourceEvent})`, async () => {
+    const env = setup();
+    const blank = { id: 10, windowId: 1, index: 7, groupId: 7, url: 'about:blank', status: 'loading' };
+    await env.created(blank);
+    await env.h.message({ type: 'SET_TAB_POSITION_PINNED', tabId: 10, pinned: true });
+    const before = env.h.state.tabs[10];
+    if (sourceEvent === 'navigation-target') {
+      env.setLiveTab({ ...blank, openerTabId: 1 });
+      await env.navigationTarget({ tabId: 10, sourceTabId: 1 });
+    } else {
+      await env.updated({ ...blank, openerTabId: 1, url: 'https://example.com/loaded' }, { url: 'https://example.com/loaded' });
+    }
+    const after = env.h.state.tabs[10];
+    assert.equal(after.positionPinned, true);
+    assert.equal(after.parentTabId, before.parentTabId);
+    assert.equal(after.workspaceId, before.workspaceId);
+  });
+}
+
+test('manual native regrouping overrides a still-pending internal group marker', async () => {
+  const { h, updated } = setup();
+  h.state.workspaces.push({ ...h.state.workspaces[0], id: 'other', chromeGroupId: 8,
+    dividers: [], rootOrder: [] });
+  await h.message({ type: 'CREATE_CHILD_TAB', parentTabId: 1 });
+  await updated({ id: 10, windowId: 1, index: 8, groupId: 8, url: 'https://other.test/' }, { groupId: 8 });
+  assert.equal(h.state.tabs[10].workspaceId, 'other');
+  assert.equal(h.state.tabs[10].parentTabId, null);
+});
+
+for (const finishBeforeEvent of [false, true]) {
+  test(`moving one tab never hides native regrouping of another tab (completed=${finishBeforeEvent})`, async () => {
+    const { h, updated } = setup();
+    h.state.workspaces.push({ ...h.state.workspaces[0], id: 'other', chromeGroupId: 8,
+      dividers: [], rootOrder: [] });
+    const finish = h.beginMove([1]);
+    if (finishBeforeEvent) finish();
+    await updated({ id: 3, windowId: 1, index: 7, groupId: 8, url: 'https://ones.test/' }, { groupId: 8 });
+    assert.equal(h.state.tabs[3].workspaceId, 'other');
+    assert.equal(h.state.tabs[1].workspaceId, 'ws');
+    if (!finishBeforeEvent) finish();
+  });
+}
+
+test('completed internal movement cannot hide a subsequent manual ungroup of that tab', async () => {
+  const { h, updated } = setup();
+  h.beginMove([1])();
+  await updated({ id: 1, windowId: 1, index: 7, groupId: -1, url: 'https://page.test/' }, { groupId: -1 });
+  assert.equal(h.state.tabs[1].workspaceId, null);
+});

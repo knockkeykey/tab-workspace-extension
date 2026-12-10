@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftToLine, Globe } from 'lucide-react';
+import { ArrowLeftToLine } from 'lucide-react';
 import { RECENT_TABS_LIMIT } from '../../shared/externalTabReturn';
 import { sendMessage } from '../../shared/runtime';
+import { TabFavicon } from '../../shared/TabFavicon';
 import type { TabNode, Workspace } from '../../shared/types';
 import { TabPopover } from './TabPopover';
 
@@ -84,6 +85,7 @@ export const RecentTabsButton: React.FC<{
     <>
       <button
         className={`icon-btn sp-return-button ${anchor ? 'is-active' : ''}`}
+        data-toolbar-key="recent"
         title={buttonTitle}
         aria-label={buttonTitle}
         aria-haspopup={canReturn ? 'menu' : undefined}
@@ -152,11 +154,7 @@ export const RecentTabsButton: React.FC<{
                 title={`${label}\n${wsName}`}
                 onClick={() => void returnToTab(tab.tabId)}
               >
-                {tab.favIconUrl ? (
-                  <img className="sp-recent-favicon" src={tab.favIconUrl} alt="" />
-                ) : (
-                  <Globe size={14} className="sp-recent-favicon" />
-                )}
+                <TabFavicon src={tab.favIconUrl} className="sp-recent-favicon" size={14} />
                 <span className="sp-recent-text">
                   <span className="sp-recent-title">{label}</span>
                   <span className="sp-recent-caption">{wsName}</span>

@@ -55,25 +55,8 @@
 .domain-tag-error { margin-top: 8px; color: var(--text-primary); font-size: 12px; }
 .domain-tag-status { margin-top: 10px; color: var(--text-primary); font-size: 12px; }
 
-.domain-tag-reminder {
-  margin-bottom: 12px;
-  padding: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-}
-.domain-tag-reminder h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-
-.domain-tag-rules { margin: 0; padding: 4px 16px 16px; font-size: 12px; line-height: 1.65; }
-.domain-tag-rules > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 16px; margin-top: 12px; }
-.domain-tag-rules dt { font-weight: 500; }
-.domain-tag-rules dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
-.domain-tag-management { padding: 0 16px 16px; border-top: 1px solid var(--border-hairline); }
+.domain-tag-management { padding: 0 16px 16px; }
 .domain-tag-management h3 { margin: 20px 0 8px; font-size: 13px; font-weight: 600; }
 .domain-tag-setting-row { padding: 10px 0; border-bottom: 1px solid var(--border-hairline); }
 .domain-tag-setting-summary { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; }
 .domain-tag-setting-summary > span { overflow-wrap: anywhere; min-width: 0; }
-
-@media (max-width: 520px) {
-  .domain-tag-rules > div { grid-template-columns: 1fr; gap: 3px; }
-}

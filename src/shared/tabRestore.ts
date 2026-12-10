@@ -10,8 +10,9 @@ export function restoreWorkspaceTabs(
     (ws.recoveryTabs ?? []).map(tab => tab.tabId))) - 1;
 
   for (const ws of state.workspaces) {
-    const saved = [...(ws.recoveryTabs ?? []), ...Object.values(state.tabs)
-      .filter(tab => tab.workspaceId === ws.id)];
+    const pendingIds = new Set((ws.recoveryTabs ?? []).map(tab => tab.tabId));
+    const saved = [...new Map([...(ws.recoveryTabs ?? []), ...Object.values(state.tabs)
+      .filter(tab => tab.workspaceId === ws.id)].map(tab => [tab.tabId, tab])).values()];
     if (!saved.length) continue;
     const candidates = liveTabs.filter(tab => {
       if (tab.id === undefined || claimed.has(tab.id) || tab.windowId !== ws.windowId) return false;
@@ -23,7 +24,15 @@ export function restoreWorkspaceTabs(
       const knownUngrouped = previous?.workspaceId === null && previous.windowId === tab.windowId &&
         (sameBrowserSession || previous.url === (tab.url || tab.pendingUrl));
       if (ungrouped && knownUngrouped) return false;
-      return (ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) || ungrouped;
+      // A partially restored copy may not have its Chrome group yet. Another
+      // workspace with the same URL must not claim it during the retry pass.
+      const knownOtherWorkspace = previous?.workspaceId && previous.workspaceId !== ws.id &&
+        previous.windowId === tab.windowId && (sameBrowserSession || previous.url === (tab.url || tab.pendingUrl));
+      if (ungrouped && knownOtherWorkspace) return false;
+      // A URL is page content, not ownership. Only an already-owned ID may
+      // survive losing its native group; never claim arbitrary ungrouped pages.
+      return (ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) ||
+        (ungrouped && sameBrowserSession && previous?.workspaceId === ws.id && previous.windowId === tab.windowId);
     })
       .sort((a, b) => a.index - b.index || a.id! - b.id!);
 
@@ -42,14 +51,20 @@ export function restoreWorkspaceTabs(
     }
     for (const previous of [...saved].sort((a, b) => a.order - b.order || a.tabId - b.tabId)) {
       if (matches.has(previous.tabId)) continue;
+      if (sameBrowserSession && !pendingIds.has(previous.tabId)) continue;
       const match = candidates.find(tab => !used.has(tab.id!) && sameUrl(tab, previous));
       if (match) { matches.set(previous.tabId, match); used.add(match.id!); }
     }
     const remapId = (id: number) => matches.get(id)?.id ?? temporaryIds.get(id) ?? id;
-    ws.rootOrder = ws.rootOrder.map(entry => entry.kind === 'tab'
+    const retained = new Set(saved.filter(tab => matches.has(tab.tabId) ||
+      !sameBrowserSession || pendingIds.has(tab.tabId)).map(tab => tab.tabId));
+    ws.rootOrder = ws.rootOrder.filter(entry => entry.kind !== 'tab' || retained.has(entry.tabId)).map(entry => entry.kind === 'tab'
       ? { kind: 'tab', tabId: remapId(entry.tabId) } : entry);
     ws.recoveryTabs = [];
     for (const previous of saved) {
+      // During a worker wake-up, a missing live ID means closed or moved. It
+      // must not become a new recovery request and later reopen on a timer.
+      if (!retained.has(previous.tabId)) continue;
       const node = { ...previous, tabId: remapId(previous.tabId),
         parentTabId: previous.parentTabId === null ? null : remapId(previous.parentTabId),
         createdFrom: previous.createdFrom

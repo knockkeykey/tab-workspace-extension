@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderInput, Inbox, Plus } from 'lucide-react';
+import { Inbox, Plus } from 'lucide-react';
 import { usePresence } from '../../shared/motion';
 import type { TabNode, Workspace } from '../../shared/types';
 
 type HoveredTarget =
-  | { kind: 'workspace'; id: string; name: string; color: Workspace['color'] }
+  | { kind: 'workspace'; id: string }
   | { kind: 'ungrouped' }
   | { kind: 'new' }
   | null;
@@ -58,22 +58,12 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
     setHovered(null);
   };
 
-  let headerText = '快速移入工作区';
-  if (hovered?.kind === 'workspace') {
-    headerText = `松手移入「${hovered.name}」`;
-  } else if (hovered?.kind === 'ungrouped') {
-    headerText = '松手移出到「未分组」';
-  } else if (hovered?.kind === 'new') {
-    headerText = '松手新建工作区并移入';
-  }
-
   const showUngroupedTarget = activeTab.workspaceId !== null;
 
   return (
     <aside
-      className={`quick-drop-dock ${hovered ? 'has-hover' : ''}`}
+      className="quick-drop-dock"
       data-presence={presenceState}
-      data-ws-color={hovered?.kind === 'workspace' ? hovered.color : undefined}
       aria-label="快速移入工作区"
       onDragOver={(e) => {
         e.preventDefault();
@@ -86,11 +76,6 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
         onDragCleanup();
       }}
     >
-      <div className="quick-drop-header">
-        <FolderInput size={13} className="quick-drop-header-icon" />
-        <span className="quick-drop-header-text">{headerText}</span>
-      </div>
-
       <div className="quick-drop-chips">
         {workspaces.map((ws) => {
           const isCurrent = activeTab.workspaceId === ws.id;
@@ -118,8 +103,6 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
                   setHovered({
                     kind: 'workspace',
                     id: ws.id,
-                    name: ws.name,
-                    color: ws.color,
                   });
                 }
               }}

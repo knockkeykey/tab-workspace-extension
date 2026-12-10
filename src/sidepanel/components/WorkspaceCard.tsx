@@ -37,6 +37,7 @@ import { PANEL_ITEM_MIME, parsePanelItem, serializePanelItem } from './WidgetCar
 import { WorkspaceCleanupDialog } from './WorkspaceCleanupDialog';
 
 interface WorkspaceCardProps {
+  positionLocks?: Set<number>;
   workspace: Workspace;
   tabs: TabNode[];
   totalTabCount?: number;
@@ -80,6 +81,7 @@ interface WorkspaceCardProps {
 }
 
 export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
+  positionLocks,
   workspace,
   tabs,
   totalTabCount,
@@ -177,12 +179,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
       groupCount?: number;
       changed?: boolean;
       reason?: string;
+      error?: string;
     }>({
       type: 'QUICK_ORGANIZE_WORKSPACE',
       workspaceId: workspace.id,
       mode,
     });
-    if (!res?.ok) return;
+    if (!res?.ok) { onShowToast(res?.error || '整理未完成，请重试'); return; }
     const modeNameMap: Record<WorkspaceOrganizeMode, string> = {
       smart: '智能整理',
       tag: '按标签整理',
@@ -219,7 +222,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   const handleConfirmCleanup = async (tabIds: number[]) => {
     setCleanupBusy(true);
     try {
-      const res = await sendMessage<{ ok: boolean; closedCount?: number }>({
+      const res = await sendMessage<{ ok: boolean; closedCount?: number; error?: string }>({
         type: 'EXECUTE_WORKSPACE_CLEANUP',
         workspaceId: workspace.id,
         tabIds,
@@ -231,6 +234,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
             ? `已清理 ${res.closedCount} 个噪音标签`
             : '没有关闭任何标签'
         );
+      } else {
+        onShowToast(res?.error || '清理未完成，请重试');
       }
     } finally {
       setCleanupBusy(false);
@@ -284,7 +289,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     if (!finalSections || finalSections.length === 0) return;
     setAiApplying(true);
     try {
-      const res = await sendMessage<{ ok: boolean; groupCount?: number }>({
+      const res = await sendMessage<{ ok: boolean; groupCount?: number; error?: string }>({
         type: 'APPLY_AI_ORGANIZE_WORKSPACE',
         workspaceId: workspace.id,
         sections: finalSections,
@@ -293,7 +298,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         setAiDialogOpen(false);
         onShowToast(`AI 整理完成，已分为 ${res.groupCount ?? finalSections.length} 组`);
       } else {
-        setAiError('应用 AI 整理方案失败，请重试');
+        setAiError(res?.error || '应用 AI 整理方案失败，请重试');
       }
     } finally {
       setAiApplying(false);
@@ -616,7 +621,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                 className="popover-item"
                 onClick={() => {
                   setMenuOpen(false);
-                  sendMessage({ type: 'ARCHIVE_WORKSPACE', workspaceId: workspace.id });
+                  sendMessage<{ ok: boolean; error?: string }>({ type: 'ARCHIVE_WORKSPACE', workspaceId: workspace.id })
+                    .then(res => { if (!res.ok) onShowToast(res.error || '归档未完成，请重试'); });
                 }}
               >
                 <Archive size={13} />
@@ -694,6 +700,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   </div>
                 ) : null}
                 <TabTree
+                  positionLocks={positionLocks}
                   rows={rows}
                   workspaceId={workspace.id}
                   currentWindowId={currentWindowId}
@@ -774,10 +781,13 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
                   setDissolveBusy(true);
                   setDissolveError(null);
                   try {
-                    const result = await sendMessage<{ ok: boolean }>({
+                    const result = await sendMessage<{ ok: boolean; error?: string }>({
                       type: 'DELETE_WORKSPACE', workspaceId: workspace.id, closeTabs: dissolveCloseTabs,
                     });
-                    if (!result?.ok) throw new Error('dissolve failed');
+                    if (!result?.ok) {
+                      setDissolveError(result?.error || '解散未完成，请检查标签页后重试。');
+                      return;
+                    }
                     setConfirmDissolve(false);
                   } catch {
                     setDissolveError('解散未完成，请检查标签页后重试。');

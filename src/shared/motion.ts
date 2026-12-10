@@ -110,6 +110,8 @@ export interface FlipListOptions {
   exitAnimation?: boolean;
   /** Animate newly inserted or restored items in with a subtle arrival highlight. */
   enterAnimation?: boolean;
+  /** Refresh the baseline after a responsive container width change. */
+  resetOnResize?: boolean;
 }
 
 /**
@@ -130,6 +132,7 @@ export function useFlipList(
     keyAttr = 'flipKey',
     exitAnimation = false,
     enterAnimation = exitAnimation,
+    resetOnResize = false,
   } = options;
 
   const prevRef = useRef(new Map<string, FlipSnapshot>());
@@ -307,6 +310,32 @@ export function useFlipList(
     prevRef.current = nextSnaps;
     hasMountedRef.current = true;
   }, [signature, enabled, maxAnimatedItems, duration, easing, itemSelector, keyAttr, exitAnimation, enterAnimation]);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!resetOnResize || !container || typeof ResizeObserver === 'undefined') return;
+    let width = container.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const bounds = container.getBoundingClientRect();
+      if (Math.abs(bounds.width - width) < 1) return;
+      width = bounds.width;
+      // A resize is a new layout baseline, not an insertion/removal. Cancel
+      // stale motion before measuring so the next toggle starts on screen.
+      for (const snap of prevRef.current.values()) snap.animation?.cancel();
+      for (const [key, snap] of prevRef.current) {
+        if (!snap.el.isConnected) { prevRef.current.delete(key); continue; }
+        const rect = snap.el.getBoundingClientRect();
+        prevRef.current.set(key, {
+          ...snap, x: rect.left - bounds.left + container.scrollLeft,
+          y: rect.top - bounds.top + container.scrollTop,
+          width: rect.width, height: rect.height,
+          animation: undefined, dx: undefined, dy: undefined,
+        });
+      }
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [containerRef, resetOnResize]);
 
   useEffect(() => {
     return () => {

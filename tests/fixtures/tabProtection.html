@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TabSpace 固定标签页验收（演示数据）</title>
+  <style>body { margin: 0; } #root { width: 390px; height: 780px; }</style>
+</head>
+<body><div id="root"></div><script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import '/src/styles/tokens.css';
+  import { App } from '/src/sidepanel/App';
+  import { createInitialState } from '/src/shared/storage';
+  import { createDemoRuntime } from '/src/demo/mockRuntime';
+  import { setMockRuntime } from '/src/shared/runtime';
+  const state = createInitialState();
+  state.windows = [{ windowId: 1, focused: true, order: 0, tabCount: 4 }];
+  state.workspaces = [{ id: 'ws', name: '固定标签页验收', color: 'purple', windowId: 1,
+    chromeGroupId: null, collapsed: false, activeTab: 'tree', todos: [], dividers: [],
+    rootOrder: [{ kind: 'tab', tabId: 1 }, { kind: 'tab', tabId: 4 }], createdAt: 1, updatedAt: 1 }];
+  state.tabs = Object.fromEntries([1, 2, 3, 4].map(tabId => [tabId, { tabId, windowId: 1,
+    workspaceId: 'ws', parentTabId: tabId === 2 ? 1 : tabId === 3 ? 2 : null,
+    order: tabId, url: `https://example.test/${tabId}`,
+    title: ['功能介绍', '无限画布 · 本地工作台', '充值 · Sand AI 开放平台', '普通标签页'][tabId - 1],
+    active: tabId === 2, collapsed: false, audible: false, muted: false, discarded: false,
+    autoTag: null, manualTag: null, openedExternally: false }]));
+  window.chrome = { windows: { getCurrent: async () => ({ id: 1, incognito: false }) } };
+  window.pinReview = createDemoRuntime(state);
+  setMockRuntime(window.pinReview.bridge);
+  createRoot(document.getElementById('root')).render(React.createElement(App));
+</script></body></html>

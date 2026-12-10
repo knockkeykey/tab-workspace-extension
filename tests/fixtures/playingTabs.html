@@ -40,7 +40,7 @@
       window.playingReview = {
         controller,
         messages,
-        failActivation: false,
+        failMute: false,
         setPlaying(ids) {
           const next = controller.getState();
           Object.values(next.tabs).forEach(tab => { tab.audible = ids.includes(tab.tabId); });
@@ -54,10 +54,16 @@
       };
       setMockRuntime({ ...controller.bridge, sendMessage: async message => {
         messages.push(message);
-        if (message.type === 'ACTIVATE_TAB' && window.playingReview.failActivation) return { ok: false };
+        if (message.type === 'SET_TABS_MUTED' && window.playingReview.failMute) return { ok: false };
         return controller.bridge.sendMessage(message);
       } });
-      createRoot(document.getElementById('root')).render(React.createElement(App));
+      let root = createRoot(document.getElementById('root'));
+      root.render(React.createElement(App));
+      window.playingReview.reopenPanel = () => {
+        root.unmount();
+        root = createRoot(document.getElementById('root'));
+        root.render(React.createElement(App));
+      };
     </script>
   </body>
 </html>

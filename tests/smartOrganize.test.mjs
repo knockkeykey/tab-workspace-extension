@@ -22,7 +22,7 @@ function setup({ refuseMove = false, refuseDelete = false } = {}) {
   const event = { addListener() {} };
   const api = new Proxy({}, { get: (_, key) => String(key).startsWith('on') ? event : async () => undefined });
   const chrome = { runtime: api, windows: api, alarms: api, notifications: api, sidePanel: api,
-    storage: { local: { set: async () => {} } },
+    storage: { local: { get: async () => ({}), set: async () => {} } },
     tabs: { ...api, onCreated: event, onUpdated: event, onRemoved: event,
       onActivated: event, onMoved: event, onAttached: event, onDetached: event,
       remove: async (ids) => {

@@ -3,6 +3,7 @@ import {
   getColorSpec,
   pickNextWorkspaceColor,
 } from '../shared/colors';
+import { pinnedLayoutChanged, positionLockedTabIds, tabProtectionError, TAB_PINNED_ERROR } from '../shared/tabProtection';
 import { planSmartOrganize } from '../shared/smartOrganize';
 import { applyAiSectionsToWorkspace, organizeWorkspaceRoots } from '../shared/workspaceOrganize';
 import { planWorkspaceCleanup } from '../shared/workspaceCleanup';
@@ -12,14 +13,16 @@ import {
   testDeepSeekConnection,
 } from '../shared/deepseekOrganize';
 import { restoreWorkspaceTabs } from '../shared/tabRestore';
+import { SnapshotStore, SNAPSHOT_ALARM, snapshotTabs, type Snapshot } from '../shared/snapshots';
 import { ExternalTabReturn, EXTERNAL_RETURN_STORAGE_KEY, type ExternalReturnSnapshot } from '../shared/externalTabReturn';
+import { TabCloseFocus, CLOSE_FOCUS_STORAGE_KEY, type CloseFocusSnapshot } from '../shared/tabCloseFocus';
 import {
   applyHistoryEntry, clone, createHistoryEntry, HISTORY_LABELS, HISTORY_LIMIT,
   HISTORY_STORAGE_KEY, historyStatus, recordHistory, remapHistoryTab, remapStateTab, sanitizeCloseHistory,
   type HistoryData, type HistoryEntry,
 } from '../shared/history';
 import { createInitialState, loadAppState, migrateSettings, saveAppState } from '../shared/storage';
-import { getDomainTag, recordDomainVisit, refreshDomainTags, respondToDomainReminder, sanitizeDomainTagging, setDomainTag } from '../shared/domainTagging';
+import { getDomainTag, refreshDomainTags, sanitizeDomainTagging, setDomainTag } from '../shared/domainTagging';
 import {
   evaluateTagRules,
   getCandidateDomRules,
@@ -92,6 +95,17 @@ const ALARM_TODO_PREFIX = 'tabspace_todo_';
 const ALARM_SEDENTARY_PREFIX = 'tabspace_sedentary_';
 const NOTIF_SEDENTARY_PREFIX = 'sedentary:';
 const TAB_SESSION_KEY = 'tabspace_layout_session';
+const snapshotStore = new SnapshotStore();
+
+async function ensureSnapshotAlarm(): Promise<void> {
+  const { intervalMinutes } = await snapshotStore.list();
+  const alarm = await chrome.alarms.get(SNAPSHOT_ALARM);
+  if (intervalMinutes === 0) {
+    if (alarm) await chrome.alarms.clear(SNAPSHOT_ALARM);
+  } else if (alarm?.periodInMinutes !== intervalMinutes) {
+    await chrome.alarms.create(SNAPSHOT_ALARM, { periodInMinutes: intervalMinutes });
+  }
+}
 
 function todoAlarmName(todoId: string): string {
   return `${ALARM_TODO_PREFIX}${todoId}`;
@@ -117,6 +131,8 @@ const subtreeClosingTabs = new Set<number>();
 const dedupClosingTabs = new Set<number>();
 const dedupReturnWindows = new Set<number>();
 const externalTabReturn = new ExternalTabReturn();
+const tabCloseFocus = new TabCloseFocus(chrome.tabs);
+let lastCloseFocusSnapshot = '';
 let externalReturnSave: Promise<unknown> = Promise.resolve();
 let lastExternalReturnSnapshot = '';
 const skipDedupTabs = new Set<number>();
@@ -127,7 +143,35 @@ const trackedWindowIds = new Set<number>();
 const windowOrderMap = new Map<number, number>();
 const windowFocusedMap = new Map<number, boolean>();
 let nextWindowOrder = 1;
-let internalTabMoveDepth = 0;
+const internalMovingTabs = new Map<number, symbol>();
+const internalActiveTabMoves = new Map<number, symbol>();
+const internalMovingSourceWindows = new Map<number, Set<symbol>>();
+
+function beginInternalTabMove(ids: number[], canCloseSourceWindow = false): () => void {
+  const token = Symbol('tabMove');
+  const sourceWindows = new Set<number>();
+  for (const id of ids) {
+    internalMovingTabs.set(id, token);
+    internalActiveTabMoves.set(id, token);
+    if (canCloseSourceWindow && state.tabs[id]) sourceWindows.add(state.tabs[id].windowId);
+  }
+  for (const windowId of sourceWindows) {
+    const operations = internalMovingSourceWindows.get(windowId) ?? new Set<symbol>();
+    operations.add(token);
+    internalMovingSourceWindows.set(windowId, operations);
+  }
+  return () => {
+    for (const id of ids) if (internalActiveTabMoves.get(id) === token) internalActiveTabMoves.delete(id);
+    setTimeout(() => {
+      for (const id of ids) if (internalMovingTabs.get(id) === token) internalMovingTabs.delete(id);
+      for (const windowId of sourceWindows) {
+        const operations = internalMovingSourceWindows.get(windowId);
+        operations?.delete(token);
+        if (!operations?.size) internalMovingSourceWindows.delete(windowId);
+      }
+    }, 300);
+  };
+}
 let history: HistoryData = { undo: [], redo: [] };
 let historyReplaying = false;
 let historyBusy = false;
@@ -279,8 +323,32 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
   if (!entry) return { ok: false, error: '没有可撤回或重做的操作' };
   sanitizeCloseHistory(entry);
   const operation = entry.retry ?? entry;
+  const preview = clone(state);
+  applyHistoryEntry(preview, operation, direction);
+  if (pinnedLayoutChanged(state, preview)) return { ok: false, error: TAB_PINNED_ERROR };
   const liveTabs = await chrome.tabs.query({});
   const liveById = new Map(liveTabs.map((tab) => [tab.id, tab]));
+  const replayWindows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+  const focusedWindowId = replayWindows.find(win => win.focused)?.id;
+  const activeTabs = liveTabs.filter(tab => tab.active && tab.id !== undefined);
+  let restoredSession = false;
+  const restoreReplayFocus = async () => {
+    if (!restoredSession) return;
+    // sessions.restore has no background option. Return each surviving selection
+    // immediately, then repeat after moves/grouping and on partial failure.
+    for (const tab of activeTabs) {
+      const current = await chrome.tabs.get(tab.id!).catch(() => null);
+      if (current && current.windowId === tab.windowId && !current.active) {
+        await chrome.tabs.update(tab.id!, { active: true }).catch(() => {});
+      }
+    }
+    if (focusedWindowId !== undefined) {
+      const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+      if (windows.some(win => win.id === focusedWindowId && !win.focused)) {
+        await chrome.windows.update(focusedWindowId, { focused: true }).catch(() => {});
+      }
+    }
+  };
   // A close/navigation event may still be queued when the user presses Undo.
   for (const node of Object.values(state.tabs)) {
     const live = liveById.get(node.tabId);
@@ -303,7 +371,7 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
   }
   historyReplaying = true;
   try {
-    const windowIds = new Set((await chrome.windows.getAll({ windowTypes: ['normal'] }))
+    const windowIds = new Set(replayWindows
       .filter(isTrackedNormalWindow).map((win) => win.id));
     const neededWindows = new Set<number>();
     for (const tab of Object.values(state.tabs)) {
@@ -330,8 +398,10 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
       let restored: chrome.tabs.Tab | undefined;
       const sessionId = entry.closedSessions?.[saved.tabId];
       if (sessionId && chrome.sessions) {
+        restoredSession = true;
         const result = await chrome.sessions.restore(sessionId).catch(() => null);
         restored = result?.tab;
+        await restoreReplayFocus();
       }
       if (!restored) {
         restored = await chrome.tabs.create({ url: saved.url || 'chrome://newtab/', windowId: saved.windowId, active: false });
@@ -404,6 +474,7 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
       const hasRestoredTabs = Object.values(state.tabs).some((tab) => tab.windowId === live?.windowId);
       if (live && hasRestoredTabs) await chrome.tabs.remove(id);
     }
+    await restoreReplayFocus();
     // Refresh volatile page information without replacing restored tree metadata.
     for (const live of await chrome.tabs.query({})) {
       if (live.id === undefined || !state.tabs[live.id]) continue;
@@ -434,6 +505,7 @@ async function replayHistory(direction: 'undo' | 'redo'): Promise<unknown> {
     }
     return { ok: true, label: entry.label, reopened, skipped, changed: Boolean(opposite) };
   } catch (error) {
+    await restoreReplayFocus().catch(() => {});
     // Browser operations can partially succeed. Reconcile real tabs before allowing a retry.
     const desired = clone(state);
     await syncWithBrowser().catch(() => {});
@@ -533,14 +605,14 @@ async function getDefaultTargetWindowId(preferredWindowId?: number): Promise<num
   return focused?.id ?? normalWins[0]?.id;
 }
 
-async function moveTabsToWindow(tabIds: number[], targetWindowId: number): Promise<void> {
+async function moveTabsToWindow(tabIds: number[], targetWindowId: number): Promise<boolean> {
   const idsToMove = tabIds.filter((id) => {
     const node = state.tabs[id];
     return Boolean(node && node.windowId !== targetWindowId);
   });
-  if (idsToMove.length === 0) return;
+  if (idsToMove.length === 0) return true;
 
-  internalTabMoveDepth += 1;
+  const finishMove = beginInternalTabMove(idsToMove, true);
   try {
     await chrome.tabs.move(idsToMove, { windowId: targetWindowId, index: -1 });
     for (const id of idsToMove) {
@@ -557,12 +629,11 @@ async function moveTabsToWindow(tabIds: number[], targetWindowId: number): Promi
         state.tabs[ct.id].active = Boolean(ct.active);
       }
     }
+    return idsToMove.every(id => state.tabs[id]?.windowId === targetWindowId);
   } catch {
-    // Ignore transient Chrome move errors
+    return false;
   } finally {
-    setTimeout(() => {
-      internalTabMoveDepth = Math.max(0, internalTabMoveDepth - 1);
-    }, 300);
+    finishMove();
   }
 }
 
@@ -623,19 +694,27 @@ function buildArchiveFromWorkspace(ws: Workspace, rawWsTabs: TabNode[]): Archive
       : {}),
   };
 }
-let pendingDuplicateContext: {
-  sourceTabId: number;
-  sourceUrl: string;
-  workspaceId: string | null;
-  parentTabId: number | null;
-  manualTag: TagBadge | null;
-  autoTag: TagBadge | null;
-  tagEmoji: string | null;
-} | null = null;
-let pendingWorkspaceTabContext: {
-  workspaceId: string | null;
-  recovery?: TabNode;
-} | null = null;
+// Creation events may arrive before tabs.create/duplicate resolves. Hold new
+// IDs until the caller assigns the ID returned by Chrome; never apply one
+// global "next tab belongs to workspace X" context to unrelated browser tabs.
+let tabCreationDepth = 0;
+const deferredCreatedTabs = new Set<number>();
+const deferredNavigationSources = new Map<number, number>();
+
+async function flushDeferredCreatedTabs(): Promise<void> {
+  if (tabCreationDepth) return;
+  const ids = [...deferredCreatedTabs];
+  deferredCreatedTabs.clear();
+  for (const id of ids) {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab || tab.id !== id) { deferredNavigationSources.delete(id); continue; }
+    await onTabCreated(tab);
+    const source = deferredNavigationSources.get(id);
+    deferredNavigationSources.delete(id);
+    if (source !== undefined && !pendingChildParentMap.has(id) && !skipDedupTabs.has(id) &&
+      !historyRestoredTabs.has(id) && !state.tabs[id]?.createdFrom) await registerNewTab(tab, source);
+  }
+}
 
 function applyDuplicatedTagInheritance(
   tabId: number,
@@ -684,11 +763,16 @@ function persistAndBroadcast(immediate = false): void {
   state.recentReturnTabs = externalTabReturn.recentTargets(state.tabs);
   const returnSnapshot = externalTabReturn.snapshot();
   const serializedReturn = JSON.stringify(returnSnapshot);
-  if (chrome.storage.session && serializedReturn !== lastExternalReturnSnapshot) {
+  const closeFocusSnapshot = tabCloseFocus.snapshot();
+  const serializedFocus = JSON.stringify(closeFocusSnapshot) ?? '';
+  if (chrome.storage.session && (serializedReturn !== lastExternalReturnSnapshot || serializedFocus !== lastCloseFocusSnapshot)) {
     lastExternalReturnSnapshot = serializedReturn;
+    lastCloseFocusSnapshot = serializedFocus;
     externalReturnSave = externalReturnSave.then(() =>
-      chrome.storage.session.set({ [EXTERNAL_RETURN_STORAGE_KEY]: returnSnapshot })
-    ).catch(() => { lastExternalReturnSnapshot = ''; });
+      chrome.storage.session.set({ [EXTERNAL_RETURN_STORAGE_KEY]: returnSnapshot,
+        ...(closeFocusSnapshot ? { [CLOSE_FOCUS_STORAGE_KEY]: closeFocusSnapshot } : {}),
+      })
+    ).catch(() => { lastExternalReturnSnapshot = ''; lastCloseFocusSnapshot = ''; });
   }
   state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
   rebuildStateWindows();
@@ -980,7 +1064,7 @@ async function syncWorkspaceChromeTabOrder(ws: Workspace): Promise<void> {
     byWindow.set(node.windowId, arr);
   }
 
-  internalTabMoveDepth += 1;
+  const finishMove = beginInternalTabMove(orderedTabIds);
   try {
     for (const [windowId, winTabIds] of byWindow) {
       if (winTabIds.length <= 1) continue;
@@ -1014,9 +1098,7 @@ async function syncWorkspaceChromeTabOrder(ws: Workspace): Promise<void> {
       }
     }
   } finally {
-    setTimeout(() => {
-      internalTabMoveDepth = Math.max(0, internalTabMoveDepth - 1);
-    }, 300);
+    finishMove();
   }
 }
 
@@ -1028,7 +1110,10 @@ function tabFromChrome(
   openedExternallyOverride?: boolean
 ): TabNode {
   const url = tab.url || tab.pendingUrl || prev?.url || '';
-  const title = tab.title || prev?.title || url || '新标签页';
+  // Restored discarded tabs often expose only a hostname until activated.
+  // Keep the last known page title while the URL is unchanged.
+  const title = (tab.discarded && prev?.url === url ? prev.title : undefined) ||
+    tab.title || prev?.title || url || '新标签页';
   const wsFromGroup =
     tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE
       ? findWorkspaceByChromeGroup(tab.groupId)?.id ?? null
@@ -1066,8 +1151,10 @@ function tabFromChrome(
     active: Boolean(tab.active),
     audible: Boolean(tab.audible),
     muted: Boolean(tab.mutedInfo?.muted),
+    mutedByExtension: Boolean(tab.mutedInfo?.muted && tab.mutedInfo.extensionId === chrome.runtime.id),
     status: tab.status === 'loading' ? 'loading' : 'complete',
     collapsed: prev?.collapsed ?? false,
+    positionPinned: prev?.positionPinned === true,
     autoTag: preservePrevDomTag ? prev!.autoTag : autoTag,
     manualTag: prev?.manualTag ?? null,
     domainTag: getDomainTag(state, url),
@@ -1107,7 +1194,9 @@ function clearInternalGroupingTabs(tabIds: number[], token: symbol, delayMs = 40
 }
 
 async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Promise<boolean> {
-  const validTabIds = tabIds.filter((id) => Boolean(state.tabs[id]));
+  const ownedIds = () => [...new Set(tabIds)].filter(id => state.tabs[id]?.workspaceId === workspace.id &&
+    (workspace.windowId === null || state.tabs[id]?.windowId === workspace.windowId));
+  let validTabIds = ownedIds();
   if (validTabIds.length === 0) return false;
   let groupedSuccessfully = false;
 
@@ -1115,12 +1204,22 @@ async function syncTabsToChromeGroup(workspace: Workspace, tabIds: number[]): Pr
     let targetGroupId = workspace.chromeGroupId;
     if (targetGroupId !== null) {
       try {
-        await chrome.tabGroups.get(targetGroupId);
+        const group = await chrome.tabGroups.get(targetGroupId);
+        if (group && (group.windowId !== state.tabs[validTabIds[0]]?.windowId ||
+          state.workspaces.some(ws => ws.id !== workspace.id && ws.chromeGroupId === targetGroupId))) {
+          targetGroupId = null;
+          workspace.chromeGroupId = null;
+        }
       } catch {
         targetGroupId = null;
         workspace.chromeGroupId = null;
       }
     }
+
+    // The await above can deliver an external move. Resolve current ownership
+    // again before issuing a browser operation with captured IDs.
+    validTabIds = ownedIds();
+    if (!validTabIds.length) return false;
 
     if (targetGroupId !== null) {
       const token = markInternalGroupingTabs(validTabIds, workspace.id);
@@ -1328,10 +1427,10 @@ async function runDomTagging(tabId: number, retryAttempt = 0): Promise<void> {
 
 async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean> {
   if (!state.settings.dedupEnabled || !isTrackableUrl(url)) return false;
-  if (pendingDuplicateContext !== null || skipDedupTabs.has(newTabId)) return false;
+  if (skipDedupTabs.has(newTabId)) return false;
 
   const newNode = state.tabs[newTabId];
-  if (!newNode) return false;
+  if (!newNode || positionLockedTabIds(state.tabs).has(newTabId)) return false;
 
   const key = getCanonicalUrlKey(url, state.settings.dedupNormalizeUrl);
   if (!key) return false;
@@ -1340,7 +1439,7 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
   const existing = Object.values(state.tabs).find(
     (t) =>
       t.tabId !== newTabId &&
-      t.windowId === newNode.windowId &&
+      t.windowId === newNode.windowId && t.workspaceId === newNode.workspaceId &&
       isTrackableUrl(t.url) &&
       getCanonicalUrlKey(t.url, state.settings.dedupNormalizeUrl) === key
   );
@@ -1417,7 +1516,7 @@ async function trySmartGroupUngrouped(
     const assignTabs = () => {
       for (const id of ids) {
         const tab = state.tabs[id];
-        if (!tab || tab.windowId !== group.windowId) continue;
+        if (!tab || tab.windowId !== group.windowId || (tab.workspaceId !== null && tab.workspaceId !== ws.id)) continue;
         tab.workspaceId = ws.id;
         tab.parentTabId = null;
         tab.openedExternally = false;
@@ -1483,7 +1582,8 @@ async function syncWithBrowser(restoreLayout = false): Promise<void> {
   // Detach stale chromeGroupIds without deleting workspaces
   for (const ws of state.workspaces) {
     if (ws.chromeGroupId !== null && (!activeGroupIds.has(ws.chromeGroupId) ||
-      (restoreLayout && !sameBrowserSession))) {
+      (restoreLayout && !sameBrowserSession) ||
+      !chromeGroups.some(g => g.id === ws.chromeGroupId && g.windowId === ws.windowId))) {
       ws.chromeGroupId = null;
     }
   }
@@ -1505,11 +1605,21 @@ async function syncWithBrowser(restoreLayout = false): Promise<void> {
     const groupColor = chromeColorToWorkspaceColor(g.color);
     const hasExplicitTitle = Boolean((g.title || '').trim());
 
-    const detachedMatch = state.workspaces.filter(w => w.chromeGroupId === null && w.name === groupTitle &&
-      (hasExplicitTitle || w.color === groupColor)).sort((a, b) =>
+    const detachedMatches = state.workspaces.filter(w => restoreLayout &&
+      (!sameBrowserSession || Boolean(w.recoveryTabs?.length)) && w.chromeGroupId === null && w.name === groupTitle &&
+      (hasExplicitTitle || w.color === groupColor) && groupOverlap(w, g.id) > 0 &&
+      (!sameBrowserSession || w.windowId === g.windowId)).sort((a, b) =>
       groupOverlap(b, g.id) - groupOverlap(a, g.id) ||
       Number(b.color === groupColor) - Number(a.color === groupColor) ||
-      Number(b.windowId === g.windowId) - Number(a.windowId === g.windowId))[0];
+      Number(b.windowId === g.windowId) - Number(a.windowId === g.windowId));
+    // Equal evidence is ambiguous (for example two ONES groups with the same
+    // homepage). Keep both saved workspaces rather than choosing by array order.
+    const detachedMatch = detachedMatches.length === 1 ? detachedMatches[0] : undefined;
+
+    // Native restore emits empty groups before their tabs. Wait for actual
+    // membership evidence instead of binding by title or creating a duplicate.
+    if (!chromeTabs.some(tab => tab.groupId === g.id) && state.workspaces.some(w =>
+      w.chromeGroupId === null && w.name === groupTitle && w.recoveryTabs?.length)) continue;
 
     if (detachedMatch) {
       detachedMatch.chromeGroupId = g.id;
@@ -1521,47 +1631,7 @@ async function syncWithBrowser(restoreLayout = false): Promise<void> {
     }
   }
 
-  // Auto-heal split duplicate workspaces (e.g. an older detached workspace with
-  // todos/metadata and a newer auto-created workspace holding the live Chrome group).
-  const mergedDuplicateIds = new Set<string>();
-  for (const live of state.workspaces) {
-    if (live.chromeGroupId === null || mergedDuplicateIds.has(live.id)) continue;
-    const isUnnamed = live.name === '未命名工作区';
-    const detached = state.workspaces.find(
-      (w) =>
-        w.id !== live.id &&
-        !mergedDuplicateIds.has(w.id) &&
-        w.chromeGroupId === null &&
-        w.name === live.name &&
-        (!restoreLayout || savedUrls(w).size === 0 || groupOverlap(w, live.chromeGroupId!) > 0) &&
-        (!isUnnamed || w.color === live.color) &&
-        w.createdAt <= live.createdAt
-    );
-    if (!detached) continue;
-
-    detached.chromeGroupId = live.chromeGroupId;
-    detached.windowId = live.windowId;
-    detached.color = live.color;
-    if (live.todos.length > 0) {
-      const existingTodoIds = new Set(detached.todos.map((t) => t.id));
-      for (const td of live.todos) {
-        if (!existingTodoIds.has(td.id)) detached.todos.push(td);
-      }
-    }
-    if (live.dividers.length > 0) {
-      const existingDivIds = new Set(detached.dividers.map((d) => d.id));
-      for (const div of live.dividers) {
-        if (!existingDivIds.has(div.id)) detached.dividers.push(div);
-      }
-    }
-    if (detached.rootOrder.length === 0 && live.rootOrder.length > 0) {
-      detached.rootOrder = live.rootOrder;
-    }
-    mergedDuplicateIds.add(live.id);
-  }
-  if (mergedDuplicateIds.size > 0) {
-    state.workspaces = state.workspaces.filter((w) => !mergedDuplicateIds.has(w.id));
-  }
+  // Workspace IDs are independent identities. Never merge by name, color or URL.
 
   for (const ws of state.workspaces) {
     if (ws.chromeGroupId === null && (ws.windowId === null || !trackedWindowIds.has(ws.windowId))) {
@@ -1637,14 +1707,19 @@ async function ensureInitialized(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
       state = await loadAppState();
+      // Preserve the last persisted layout before browser reconciliation can modify it.
+      await snapshotStore.capture(state, 'startup', '浏览器同步前').catch(error => console.error(error));
       let savedReturn: ExternalReturnSnapshot | undefined;
+      let savedFocus: CloseFocusSnapshot | undefined;
       if (chrome.storage.session) {
-        const [savedHistory, session, returnSession, savedClosedLayouts] = await Promise.all([
+        const [savedHistory, session, returnSession, savedClosedLayouts, focusSession] = await Promise.all([
           chrome.storage.session.get(HISTORY_STORAGE_KEY),
           chrome.storage.session.get(TAB_SESSION_KEY),
           chrome.storage.session.get(EXTERNAL_RETURN_STORAGE_KEY),
           chrome.storage.session.get(CLOSED_LAYOUT_STORAGE_KEY),
+          chrome.storage.session.get(CLOSE_FOCUS_STORAGE_KEY),
         ]);
+        savedFocus = focusSession[CLOSE_FOCUS_STORAGE_KEY] as CloseFocusSnapshot | undefined;
         savedReturn = returnSession[EXTERNAL_RETURN_STORAGE_KEY] as ExternalReturnSnapshot | undefined;
         sameBrowserSession = session[TAB_SESSION_KEY] === true;
         const saved = savedHistory[HISTORY_STORAGE_KEY] as HistoryData | undefined;
@@ -1656,18 +1731,18 @@ async function ensureInitialized(): Promise<void> {
         if (Array.isArray(layouts) && sameBrowserSession) closedLayouts = layouts.slice(-HISTORY_LIMIT);
       }
       await syncWithBrowser(true);
+      tabCloseFocus.initialize(state.tabs, savedFocus);
       externalTabReturn.initialize(state.tabs, savedReturn);
       persistAndBroadcast();
       await chrome.storage.session?.set({ [TAB_SESSION_KEY]: true });
       sameBrowserSession = true;
-      if (state.workspaces.some(ws => ws.recoveryTabs?.length ||
-        (ws.chromeGroupId === null && getWorkspaceTabs(ws.id).length))) {
-        // Let native session restoration settle first; this survives worker suspension.
-        await chrome.alarms.create(ALARM_RECOVER_WORKSPACES, { when: Date.now() + 2000 });
-      }
+      // Missing records remain available via the explicit recovery button.
+      // Background wake-ups must never manufacture new browser tabs.
+      await chrome.alarms.clear(ALARM_RECOVER_WORKSPACES);
       await chrome.alarms.create(ALARM_TODO_CHECK, { periodInMinutes: 1 });
       rearmAllSedentaryAlarms();
       await checkSedentaryTimers();
+      await ensureSnapshotAlarm().catch(error => console.error('快照定时任务未就绪', error));
     })();
   }
   await initPromise;
@@ -1675,6 +1750,11 @@ async function ensureInitialized(): Promise<void> {
 
 async function tryRestorePendingTab(tab: chrome.tabs.Tab): Promise<boolean> {
   if (recoveringWorkspaceTabs) return false;
+  if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE && !findWorkspaceByChromeGroup(tab.groupId) &&
+    state.workspaces.some(ws => ws.recoveryTabs?.length)) {
+    await syncWithBrowser(true);
+    if (tab.id !== undefined && state.tabs[tab.id]) return true;
+  }
   const ws = tab.groupId === undefined ? undefined : findWorkspaceByChromeGroup(tab.groupId);
   const url = tab.url || tab.pendingUrl;
   if (tab.id === undefined || !url || !ws?.recoveryTabs?.some(saved => saved.url === url)) return false;
@@ -1717,28 +1797,30 @@ function adoptRecoveryTab(tab: chrome.tabs.Tab, workspaceId: string, savedId: nu
 
 async function recoverWorkspaceTabs(workspaceId?: string): Promise<{ ok: boolean; restored: number; error?: string }> {
   let restored = 0;
+  if (workspaceId && !findWorkspaceById(workspaceId)) return { ok: false, restored, error: '工作区已不存在' };
   recoveringWorkspaceTabs = true;
   try {
-    // Reuse any tabs the browser has restored, even if their Chrome groups were lost.
+    // Reconcile only verified native membership and already-owned live IDs.
     await syncWithBrowser(true);
     for (const ws of state.workspaces.filter(ws => !workspaceId || ws.id === workspaceId)) {
       const pending = [...(ws.recoveryTabs ?? [])].sort((a, b) => a.order - b.order);
       const liveTabs = getWorkspaceTabs(ws.id);
       if (!pending.length && (ws.chromeGroupId !== null || !liveTabs.length)) continue;
+      // Native restore has not exposed these URLs yet. Opening missing URLs now
+      // creates duplicates of those loading placeholders. Keep manual recovery retryable.
+      if (pending.length && liveTabs.some(tab => tab.status === 'loading' &&
+        (!tab.url || tab.url === 'about:blank' || /^(chrome|edge):\/\/newtab/.test(tab.url)))) {
+        return { ok: false, restored, error: '浏览器仍在恢复页面，请加载完成后再点击恢复' };
+      }
       const windowId = await getDefaultTargetWindowId(ws.windowId ?? undefined);
       if (windowId === undefined) continue; // Keep snapshots while the browser has no window.
       ws.windowId = windowId;
       for (const saved of pending) {
-        pendingWorkspaceTabContext = { workspaceId: ws.id, recovery: saved };
-        try {
-          const created = await chrome.tabs.create({ windowId, url: saved.url || 'chrome://newtab/', active: false });
-          if (created.id === undefined) throw new Error('浏览器未能恢复标签页');
-          adoptRecoveryTab(created, ws.id, saved.tabId);
-          restored++;
-          await saveAppState(state);
-        } finally {
-          pendingWorkspaceTabContext = null;
-        }
+        const created = await chrome.tabs.create({ windowId, url: saved.url || 'chrome://newtab/', active: false });
+        if (created.id === undefined) throw new Error('浏览器未能恢复标签页');
+        adoptRecoveryTab(created, ws.id, saved.tabId);
+        restored++;
+        await saveAppState(state);
       }
       const ids = getWorkspaceTabs(ws.id).map(tab => tab.tabId);
       if (ids.length && !(await syncTabsToChromeGroup(ws, ids))) {
@@ -1753,6 +1835,65 @@ async function recoverWorkspaceTabs(workspaceId?: string): Promise<{ ok: boolean
   } finally {
     recoveringWorkspaceTabs = false;
   }
+}
+
+async function restoreSnapshotCopy(snapshot: Snapshot, msg: Extract<RuntimeMessage, { type: 'RESTORE_SNAPSHOT' }>) {
+  const selected = new Set(msg.workspaceIds);
+  if ([...selected].some(id => !snapshot.data.workspaces.some(ws => ws.id === id))) {
+    throw new Error('所选工作区不在快照中，请重新预览');
+  }
+  const sources = snapshot.data.workspaces.filter(ws => selected.has(ws.id)).map(ws => ({
+    workspace: ws, tabs: snapshotTabs(snapshot.data, ws.id),
+  }));
+  const ungrouped = snapshotTabs(snapshot.data, null);
+  if (msg.includeUngrouped && ungrouped.length) sources.push({
+    workspace: { ...createWorkspaceObject('未分组', 'blue', null, null), id: '__ungrouped__' }, tabs: ungrouped,
+  });
+  if (!sources.length && !msg.includeExtras) throw new Error('请至少选择一个工作区');
+  const windowId = await getDefaultTargetWindowId(msg.windowId);
+  if (windowId === undefined) throw new Error('请先打开一个普通浏览器窗口');
+  let nextId = Math.min(0, ...Object.keys(state.tabs).map(Number),
+    ...state.workspaces.flatMap(ws => (ws.recoveryTabs ?? []).map(t => t.tabId))) - 1;
+  const copies: Workspace[] = [];
+  for (const { workspace: source, tabs } of sources) {
+    const base = `${source.name}（恢复副本）`;
+    let name = base, suffix = 2;
+    while (state.workspaces.some(ws => ws.name === name)) name = `${source.name}（恢复副本 ${suffix++}）`;
+    const ws = createWorkspaceObject(name, source.color, null, windowId);
+    const ids = new Map(tabs.map(tab => [tab.tabId, nextId--]));
+    ws.todos = source.todos.map(todo => ({ ...todo, id: uid('todo'),
+      notified: Boolean(todo.notified || (todo.dueAt && todo.dueAt <= Date.now())) }));
+    ws.dividers = source.dividers.map(divider => ({ ...divider }));
+    ws.rootOrder = source.rootOrder.flatMap<WorkspaceRootEntry>(entry => entry.kind === 'divider' ? [{ ...entry }]
+      : ids.has(entry.tabId) ? [{ kind: 'tab' as const, tabId: ids.get(entry.tabId)! }] : []);
+    ws.recoveryTabs = tabs.map(tab => ({ ...tab, tabId: ids.get(tab.tabId)!, windowId, workspaceId: ws.id,
+      parentTabId: tab.parentTabId === null ? null : ids.get(tab.parentTabId) ?? null,
+      createdFrom: tab.createdFrom && ids.has(tab.createdFrom.tabId)
+        ? { ...tab.createdFrom, tabId: ids.get(tab.createdFrom.tabId)! } : undefined,
+      manualTag: tab.manualTag ?? tab.domainTag ?? tab.autoTag,
+    }));
+    state.workspaces.push(ws);
+    state.panelOrder.push({ kind: 'workspace', id: ws.id });
+    copies.push(ws);
+  }
+  if (msg.includeExtras) {
+    for (const source of snapshot.data.widgets) {
+      const widget = sanitizeWidget({ ...source, id: uid('wgt'), name: `${source.name}（恢复副本）` }, { resetRunning: true });
+      if (widget) { state.widgets.push(widget); state.panelOrder.push({ kind: 'widget', id: widget.id }); }
+    }
+    state.archives.push(...snapshot.data.archives.map(arc => ({ ...arc, id: uid('arc'), name: `${arc.name}（恢复副本）` })));
+  }
+  // Persist all pending records first; creation/grouping failures keep the remainder retryable.
+  await saveAppState(state);
+  let restored = 0;
+  for (const ws of copies) {
+    const result = await recoverWorkspaceTabs(ws.id);
+    restored += result.restored;
+    if (!result.ok) return { ok: false, workspaceIds: copies.map(w => w.id), restored,
+      error: `恢复副本已保留，部分链接尚未恢复，可在侧栏继续恢复：${result.error}` };
+  }
+  persistAndBroadcast(true);
+  return { ok: true, restored, workspaceIds: copies.map(w => w.id) };
 }
 
 async function checkSedentaryTimers(): Promise<void> {
@@ -1925,8 +2066,14 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === SNAPSHOT_ALARM) {
+    handleMessage({ type: 'CREATE_SNAPSHOT', scheduled: true }).catch(error => console.error(error));
+    return;
+  }
   if (alarm.name === ALARM_RECOVER_WORKSPACES) {
-    handleMessage({ type: 'RECOVER_WORKSPACE_TABS' }).catch(() => {});
+    // Ignore alarms scheduled by older builds. Native restore events handle
+    // reconciliation; only an explicit recovery request may open saved URLs.
+    ensureInitialized().catch(() => {});
     return;
   }
   if (alarm.name === ALARM_TODO_CHECK || alarm.name.startsWith(ALARM_TODO_PREFIX)) {
@@ -1955,13 +2102,6 @@ chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) =
 
 // ==================== Chrome Tabs Listeners ====================
 
-chrome.webNavigation?.onCommitted.addListener(async (details) => {
-  await ensureInitialized();
-  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
-  if (!tab || tab.incognito || !(await ensureWindowTracked(tab.windowId))) return;
-  if (recordDomainVisit(state, details)) persistAndBroadcast(true);
-});
-
 // Tree order is independent of Chrome's insertion index and saved drag order.
 function appendChildTabOrder(tabId: number): void {
   const node = state.tabs[tabId];
@@ -1974,6 +2114,13 @@ function appendChildTabOrder(tabId: number): void {
 
 async function registerNewTab(tab: chrome.tabs.Tab, sourceTabId?: number): Promise<void> {
   if (tab.id === undefined) return;
+  // A delayed opener/creation event must respect a pin added to a provisional root.
+  const existing = state.tabs[tab.id];
+  if (existing && positionLockedTabIds(state.tabs).has(tab.id)) {
+    state.tabs[tab.id] = tabFromChrome(tab, existing, existing.workspaceId, existing.parentTabId);
+    persistAndBroadcast();
+    return;
+  }
   let workspaceId: string | null = null;
   let parentTabId: number | null = null;
   let openedExternally = true;
@@ -1985,21 +2132,31 @@ async function registerNewTab(tab: chrome.tabs.Tab, sourceTabId?: number): Promi
   const isBlankNewTab =
     rawInitialUrl.startsWith('chrome://newtab') ||
     rawInitialUrl.startsWith('edge://newtab');
-
-  if (opener && (sourceTabId !== undefined || !isBlankNewTab)) {
+  const nativeWorkspace = tab.groupId !== undefined ? findWorkspaceByChromeGroup(tab.groupId) : undefined;
+  if (nativeWorkspace && nativeWorkspace.windowId === tab.windowId) {
+    workspaceId = nativeWorkspace.id;
+    openedExternally = false;
+    if (opener?.workspaceId === workspaceId && !isBlankNewTab) parentTabId = opener.tabId;
+  } else if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE) {
+    // Unknown native groups are still a boundary; an old opener is no reason
+    // to move their tabs into another group.
+    workspaceId = null;
+  } else if (existing && sourceTabId !== undefined && existing.workspaceId !== opener?.workspaceId) {
+    // A delayed navigation-target event must not undo a later manual move.
+    workspaceId = existing.workspaceId;
+    parentTabId = existing.parentTabId;
+    openedExternally = existing.openedExternally;
+  } else if (opener && (sourceTabId !== undefined || !isBlankNewTab)) {
     workspaceId = opener.workspaceId;
     parentTabId = opener.tabId;
     openedExternally = false;
-  } else if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE) {
-    workspaceId = findWorkspaceByChromeGroup(tab.groupId)?.id ?? null;
-    openedExternally = workspaceId === null;
   } else if (opener && opener.workspaceId) {
     workspaceId = opener.workspaceId;
     openedExternally = false;
-  } else if (isBlankNewTab) {
-    // Pressing Cmd+T while focused in a workspace places the new tab into that workspace as a root node
+  } else if (isBlankNewTab && tab.active) {
     const activeWsId = lastActiveWorkspaceByWindow.get(tab.windowId) ?? null;
-    if (activeWsId && findWorkspaceById(activeWsId)) {
+    const activeWorkspace = findWorkspaceById(activeWsId);
+    if (activeWorkspace?.windowId === tab.windowId) {
       workspaceId = activeWsId;
       openedExternally = false;
     }
@@ -2043,15 +2200,29 @@ chrome.webNavigation?.onCreatedNavigationTarget?.addListener(async (details) => 
     !(await ensureWindowTracked(tab.windowId))) return;
   if (pendingChildParentMap.has(details.tabId) || skipDedupTabs.has(details.tabId) ||
     historyRestoredTabs.has(details.tabId) || state.tabs[details.tabId]?.createdFrom) return;
+  if (tabCreationDepth && !state.tabs[details.tabId]) {
+    deferredCreatedTabs.add(details.tabId);
+    deferredNavigationSources.set(details.tabId, source.tabId);
+    return;
+  }
   await registerNewTab(tab, source.tabId);
 });
 
-chrome.tabs.onCreated.addListener(async (tab) => {
+async function onTabCreated(tab: chrome.tabs.Tab): Promise<void> {
   if (historyReplaying) return;
   await ensureInitialized();
   if (historyReplaying) return;
   if (tab.id === undefined) return;
+  if (tabCreationDepth && !state.tabs[tab.id]) {
+    deferredCreatedTabs.add(tab.id);
+    return;
+  }
+  const current = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!current || current.id !== tab.id) return;
+  tab = current;
+  if (tab.id === undefined) return;
   if (trackedWindowIds.has(tab.windowId)) {
+    tabCloseFocus.created(tab);
     externalTabReturn.created(tab);
   }
   if (historyRestoredTabs.has(tab.id) && state.tabs[tab.id]) return;
@@ -2072,31 +2243,6 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     return;
   }
 
-  if (pendingDuplicateContext) {
-    // The duplicate handler may already have assigned its sibling position.
-    if (state.tabs[tab.id]) return;
-    markTabSkipDedup(tab.id);
-    const { workspaceId, parentTabId, sourceUrl, manualTag, autoTag, tagEmoji } = pendingDuplicateContext;
-    const node = tabFromChrome(tab, undefined, workspaceId, parentTabId, false);
-    applyDuplicatedTagInheritance(tab.id, node, sourceUrl, manualTag, autoTag, tagEmoji);
-    state.tabs[tab.id] = node;
-    persistAndBroadcast();
-    return;
-  }
-
-  if (pendingWorkspaceTabContext?.recovery && pendingWorkspaceTabContext.workspaceId &&
-    (tab.url || tab.pendingUrl) === pendingWorkspaceTabContext.recovery.url) {
-    adoptRecoveryTab(tab, pendingWorkspaceTabContext.workspaceId, pendingWorkspaceTabContext.recovery.tabId);
-    return;
-  }
-  if (pendingWorkspaceTabContext && !pendingWorkspaceTabContext.recovery) {
-    const { workspaceId } = pendingWorkspaceTabContext;
-    const node = tabFromChrome(tab, undefined, workspaceId, null, workspaceId === null);
-    state.tabs[tab.id] = node;
-    persistAndBroadcast();
-    return;
-  }
-
   if (await tryRestoreClosedLayout(tab)) return;
 
   // Initialization can already have recovered this tab from tabs.query().
@@ -2107,13 +2253,18 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   if (await tryRestorePendingTab(tab)) return;
 
   await registerNewTab(tab);
-});
+}
+chrome.tabs.onCreated.addListener(onTabCreated);
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (historyReplaying) return;
   await ensureInitialized();
   if (historyReplaying) return;
   if (dedupClosingTabs.has(tabId)) return;
+  if (tabCreationDepth && !state.tabs[tabId]) {
+    deferredCreatedTabs.add(tabId);
+    return;
+  }
   if (!(await ensureWindowTracked(tab.windowId))) return;
 
   // Group/restore events can arrive after a later regrouping has completed.
@@ -2138,13 +2289,28 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
   const urlChanged = Boolean(changeInfo.url && changeInfo.url !== prev?.url);
 
+  // A loading placeholder can arrive before Chrome supplies the link's opener.
+  // Resolve it once on navigation; later updates must respect manual tree moves.
+  if (urlChanged && (!prev.url || prev.url === 'about:blank') &&
+    prev.parentTabId === null && !prev.createdFrom &&
+    !historyRestoredTabs.has(tabId) && !pendingChildParentMap.has(tabId) &&
+    tab.openerTabId !== undefined && tab.openerTabId !== tabId &&
+    state.tabs[tab.openerTabId]?.windowId === tab.windowId) {
+    await registerNewTab(tab);
+    if (state.tabs[tabId]) await runDomTagging(tabId);
+    return;
+  }
+
   let workspaceId = prev?.workspaceId ?? null;
   let parentTabId = prev?.parentTabId ?? null;
 
-  if ('groupId' in changeInfo && internalTabMoveDepth === 0) {
+  if ('groupId' in changeInfo && !internalActiveTabMoves.has(tabId)) {
     const pendingGrouping = internalGroupingTabs.get(tabId);
     if (pendingGrouping) {
-      workspaceId = pendingGrouping.workspaceId;
+      const nativeWorkspace = tab.groupId === undefined || tab.groupId === TAB_GROUP_NONE
+        ? undefined : findWorkspaceByChromeGroup(tab.groupId);
+      workspaceId = nativeWorkspace?.id ?? pendingGrouping.workspaceId;
+      if (parentTabId !== null && state.tabs[parentTabId]?.workspaceId !== workspaceId) parentTabId = null;
     } else {
       const wsFromGroup =
         tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE
@@ -2186,9 +2352,22 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
-  if (historyReplaying) return;
+  if (historyReplaying) {
+    await tabCloseFocus.removed(tabId, removeInfo.windowId, true);
+    return;
+  }
   await ensureInitialized();
   if (historyReplaying) return;
+  if (trackedWindowIds.has(removeInfo.windowId)) {
+    await tabCloseFocus.removed(tabId, removeInfo.windowId,
+      removeInfo.isWindowClosing || dedupReturnWindows.has(removeInfo.windowId));
+    const activeTabId = tabCloseFocus.activeTab(removeInfo.windowId);
+    if (!removeInfo.isWindowClosing && activeTabId !== undefined && state.tabs[activeTabId]) {
+      for (const node of Object.values(state.tabs)) {
+        if (node.windowId === removeInfo.windowId) node.active = node.tabId === activeTabId;
+      }
+    }
+  }
   externalTabReturn.removed(tabId);
   clearDomTagRetry(tabId);
   duplicatedInheritedTags.delete(tabId);
@@ -2220,6 +2399,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   await ensureInitialized();
   if (historyReplaying) return;
   if (!trackedWindowIds.has(windowId)) return;
+  if (!(await tabCloseFocus.activated(tabId, windowId))) return;
   externalTabReturn.activated(tabId, windowId, dedupReturnWindows.has(windowId));
   for (const node of Object.values(state.tabs)) {
     if (node.windowId === windowId) {
@@ -2235,8 +2415,9 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 
 chrome.tabs.onMoved.addListener(async (tabId, { toIndex }) => {
   await ensureInitialized();
-  if (historyReplaying || internalTabMoveDepth > 0 || internalGroupingTabs.has(tabId)) return;
+  if (historyReplaying || internalMovingTabs.has(tabId) || internalGroupingTabs.has(tabId)) return;
   if (state.tabs[tabId]) {
+    if (positionLockedTabIds(state.tabs).has(tabId)) return;
     state.tabs[tabId].order = toIndex;
     persistAndBroadcast();
   }
@@ -2244,8 +2425,9 @@ chrome.tabs.onMoved.addListener(async (tabId, { toIndex }) => {
 
 chrome.tabs.onAttached.addListener(async (tabId, { newWindowId, newPosition }) => {
   await ensureInitialized();
-  if (historyReplaying || internalTabMoveDepth > 0) return;
+  if (historyReplaying || internalActiveTabMoves.has(tabId)) return;
   externalTabReturn.moved(tabId);
+  tabCloseFocus.forget(tabId);
 
   const isTracked = await ensureWindowTracked(newWindowId);
   const node = state.tabs[tabId];
@@ -2297,9 +2479,6 @@ chrome.windows.onCreated.addListener(async (win) => {
   if (historyReplaying) return;
   if (!isTrackedNormalWindow(win)) return;
   registerTrackedWindow(win.id, Boolean(win.focused));
-  if (state.workspaces.some(ws => ws.recoveryTabs?.length)) {
-    await chrome.alarms.create(ALARM_RECOVER_WORKSPACES, { when: Date.now() + 2000 });
-  }
   persistAndBroadcast();
 });
 
@@ -2320,8 +2499,9 @@ chrome.windows.onRemoved.addListener(async (windowId) => {
   if (historyReplaying) return;
   if (!trackedWindowIds.has(windowId)) return;
   externalTabReturn.removedWindow(windowId);
+  tabCloseFocus.removedWindow(windowId);
   // Moving the last tab closes its old window; its workspaces are being moved, not archived.
-  if (internalTabMoveDepth > 0) {
+  if (internalMovingSourceWindows.has(windowId)) {
     trackedWindowIds.delete(windowId);
     windowOrderMap.delete(windowId);
     windowFocusedMap.delete(windowId);
@@ -2381,6 +2561,7 @@ chrome.tabGroups.onCreated.addListener(async (group) => {
   if (state.workspaces.some(ws => ws.chromeGroupId === null && ws.recoveryTabs?.length)) {
     await syncWithBrowser(true);
     if (findWorkspaceByChromeGroup(group.id)) return;
+    if (!(await chrome.tabs.query({ groupId: group.id })).some(tab => tab.groupId === group.id)) return;
   }
 
   const ws = createWorkspaceObject(
@@ -2424,8 +2605,10 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
 
 // ==================== Runtime Message Handler ====================
 
-async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
+async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Promise<unknown> {
   await ensureInitialized();
+  const protectionError = tabProtectionError(state, msg);
+  if (protectionError) return { ok: false, error: protectionError };
 
   switch (msg.type) {
     case 'RECOVER_WORKSPACE_TABS':
@@ -2445,6 +2628,27 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       await checkSedentaryTimers();
       state.recentReturnTabs = externalTabReturn.recentTargets(state.tabs);
       return { ok: true, state };
+
+    case 'LIST_SNAPSHOTS':
+      return { ok: true, ...await snapshotStore.list() };
+
+    case 'GET_SNAPSHOT':
+      return { ok: true, snapshot: await snapshotStore.get(msg.snapshotId) };
+
+    case 'CONFIGURE_SNAPSHOTS':
+      await snapshotStore.configure(msg.intervalMinutes);
+      await ensureSnapshotAlarm();
+      return { ok: true };
+
+    case 'CREATE_SNAPSHOT': {
+      if (msg.scheduled && (await snapshotStore.list()).intervalMinutes === 0) return { ok: true, skipped: true };
+      const snapshot = await snapshotStore.capture(state, msg.scheduled ? 'scheduled' : 'manual',
+        msg.scheduled ? '定时快照' : '手动快照');
+      return { ok: true, snapshot };
+    }
+
+    case 'RESTORE_SNAPSHOT':
+      return restoreSnapshotCopy(restoreSource ?? await snapshotStore.get(msg.snapshotId), msg);
 
     case 'RETURN_TO_RECENT_TAB': {
       const recent = externalTabReturn.recentTargets(state.tabs)[msg.windowId] ?? [];
@@ -2507,7 +2711,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       const wsTabs = getWorkspaceTabs(ws.id);
       const wsTabIds = wsTabs.map((t) => t.tabId);
       if (wsTabIds.length > 0) {
-        await moveTabsToWindow(wsTabIds, msg.targetWindowId);
+        if (!(await moveTabsToWindow(wsTabIds, msg.targetWindowId))) return { ok: false, error: '浏览器未能移动工作区' };
       }
       ws.chromeGroupId = null;
       ws.windowId = msg.targetWindowId;
@@ -3029,6 +3233,31 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
+    case 'SET_TABS_MUTED': {
+      if (!Array.isArray(msg.tabIds) || typeof msg.muted !== 'boolean') return { ok: false };
+      const results = await Promise.allSettled([...new Set(msg.tabIds)].map(async tabId => {
+        if (!state.tabs[tabId]) throw new Error('标签页已关闭');
+        // Recheck live status to preserve tabs muted manually since rendering.
+        let tab = await chrome.tabs.get(tabId);
+        const owned = tab.mutedInfo?.muted && tab.mutedInfo.extensionId === chrome.runtime.id;
+        const shouldUpdate = msg.muted ? tab.audible && !tab.mutedInfo?.muted : owned;
+        if (shouldUpdate) {
+          tab = await chrome.tabs.update(tabId, { muted: msg.muted }) ?? await chrome.tabs.get(tabId);
+        }
+        const node = state.tabs[tabId];
+        if (node) {
+          node.audible = Boolean(tab.audible);
+          node.muted = Boolean(tab.mutedInfo?.muted);
+          node.mutedByExtension = Boolean(tab.mutedInfo?.muted && tab.mutedInfo.extensionId === chrome.runtime.id);
+        }
+        return Boolean(shouldUpdate);
+      }));
+      persistAndBroadcast();
+      const failedCount = results.filter(result => result.status === 'rejected').length;
+      const updatedCount = results.filter(result => result.status === 'fulfilled' && result.value).length;
+      return { ok: failedCount === 0, updatedCount, failedCount };
+    }
+
     case 'CREATE_WORKSPACE_TAB': {
       const ws = msg.workspaceId ? findWorkspaceById(msg.workspaceId) : undefined;
       if (msg.workspaceId && !ws) return { ok: false };
@@ -3056,7 +3285,6 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         targetWindowId = await getDefaultTargetWindowId(msg.windowId);
       }
 
-      pendingWorkspaceTabContext = { workspaceId: msg.workspaceId };
       try {
         const createProps: chrome.tabs.CreateProperties = { active: true };
         if (targetWindowId !== undefined) createProps.windowId = targetWindowId;
@@ -3095,8 +3323,6 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         return { ok: true, tabId: created.id };
       } catch {
         return { ok: false };
-      } finally {
-        pendingWorkspaceTabContext = null;
       }
     }
 
@@ -3157,15 +3383,6 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       const source = state.tabs[msg.tabId];
       if (!source) return { ok: false };
 
-      pendingDuplicateContext = {
-        sourceTabId: source.tabId,
-        sourceUrl: source.url,
-        workspaceId: source.workspaceId,
-        parentTabId: source.parentTabId,
-        manualTag: source.manualTag ? { ...source.manualTag } : null,
-        autoTag: source.autoTag ? { ...source.autoTag } : null,
-        tagEmoji: source.tagEmoji ?? null,
-      };
       try {
         const duplicated = await chrome.tabs.duplicate(msg.tabId);
         if (!duplicated || duplicated.id === undefined) return { ok: false };
@@ -3213,8 +3430,6 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         return { ok: true, tabId: duplicated.id };
       } catch {
         return { ok: false };
-      } finally {
-        pendingDuplicateContext = null;
       }
     }
 
@@ -3222,15 +3437,16 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       if (!state.tabs[msg.tabId]) return { ok: false };
       const ids = msg.includeSubtree ? collectSubtreeIds(state.tabs, msg.tabId) : [msg.tabId];
       const windowId = state.tabs[msg.tabId].windowId;
+      // Message serialization does not wait for async onActivated listeners.
+      // Finish already-received visits before selecting from the MRU history.
+      await tabCloseFocus.settleActivations(windowId);
       const liveTabs = await chrome.tabs.query({ windowId }).catch(() => []);
       const closingActiveTab = liveTabs.find(tab => tab.active && tab.id !== undefined && ids.includes(tab.id));
-      const previousTab = closingActiveTab ? liveTabs
-        .filter(tab => tab.id !== undefined && !ids.includes(tab.id) && (tab.lastAccessed ?? 0) > 0)
-        .sort((a, b) => b.lastAccessed! - a.lastAccessed!)[0] : undefined;
+      const previousTabId = closingActiveTab ? tabCloseFocus.preferred(windowId, liveTabs, ids) : undefined;
       let switched = false;
-      if (previousTab?.id !== undefined) {
+      if (previousTabId !== undefined) {
         // Activate before closing so Chrome's automatic neighbor never enters the visit history.
-        switched = await chrome.tabs.update(previousTab.id, { active: true }).then(() => true, () => false);
+        switched = await chrome.tabs.update(previousTabId, { active: true }).then(() => true, () => false);
       }
       if (msg.includeSubtree) {
         for (const id of ids) subtreeClosingTabs.add(id);
@@ -3256,6 +3472,14 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         );
         await rememberClosedLayout(beforeClose, id);
       }
+      persistAndBroadcast(true);
+      return { ok: true };
+    }
+
+    case 'SET_TAB_POSITION_PINNED': {
+      const node = state.tabs[msg.tabId];
+      if (!node || typeof msg.pinned !== 'boolean') return { ok: false };
+      node.positionPinned = msg.pinned;
       persistAndBroadcast(true);
       return { ok: true };
     }
@@ -3291,7 +3515,7 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
     }
 
     case 'MOVE_TAB': {
-      const node = state.tabs[msg.tabId];
+      let node = state.tabs[msg.tabId];
       if (!node) return { ok: false };
 
       if (
@@ -3312,13 +3536,24 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
 
       const prevWorkspaceId = node.workspaceId;
       const targetWs = msg.targetWorkspaceId ? findWorkspaceById(msg.targetWorkspaceId) : undefined;
+      if (msg.targetWorkspaceId && !targetWs) return { ok: false };
       const targetWindowId =
         targetWs?.windowId ?? msg.targetWindowId ?? node.windowId;
+      const parent = msg.targetParentTabId === null ? undefined : state.tabs[msg.targetParentTabId];
+      if (msg.targetParentTabId !== null && (!parent || parent.workspaceId !== msg.targetWorkspaceId ||
+        parent.windowId !== targetWindowId)) return { ok: false };
+      const reference = msg.referenceTabId === undefined ? undefined : state.tabs[msg.referenceTabId];
+      if (msg.referenceTabId !== undefined && (!reference || reference.workspaceId !== msg.targetWorkspaceId ||
+        reference.windowId !== targetWindowId || reference.parentTabId !== msg.targetParentTabId)) return { ok: false };
       const isCrossWindow = targetWindowId !== node.windowId;
 
       const subtreeIds = collectSubtreeIds(state.tabs, msg.tabId);
-      if (isCrossWindow && (await ensureWindowTracked(targetWindowId))) {
-        await moveTabsToWindow(subtreeIds, targetWindowId);
+      if (isCrossWindow) {
+        if (!(await ensureWindowTracked(targetWindowId)) || !(await moveTabsToWindow(subtreeIds, targetWindowId))) {
+          return { ok: false, error: '浏览器未能移动标签页' };
+        }
+        node = state.tabs[msg.tabId];
+        if (!node) return { ok: false };
       }
 
       node.workspaceId = msg.targetWorkspaceId;
@@ -3459,8 +3694,10 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
         const prevWorkspaceId = draggedTab.workspaceId;
         const subtreeIds = collectSubtreeIds(state.tabs, draggedTab.tabId);
         const isCrossWindow = ws.windowId !== null && draggedTab.windowId !== ws.windowId;
-        if (isCrossWindow && (await ensureWindowTracked(ws.windowId!))) {
-          await moveTabsToWindow(subtreeIds, ws.windowId!);
+        if (isCrossWindow) {
+          if (!(await ensureWindowTracked(ws.windowId!)) || !(await moveTabsToWindow(subtreeIds, ws.windowId!))) {
+            return { ok: false, error: '浏览器未能移动标签页' };
+          }
         }
 
         draggedTab.workspaceId = ws.id;
@@ -3776,19 +4013,6 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
       return { ok: true };
     }
 
-    case 'DOMAIN_TAG_REMINDER_ACTION': {
-      if (!respondToDomainReminder(state, msg.host, msg.action)) return { ok: false, error: '无效的提醒操作' };
-      persistAndBroadcast(true);
-      return { ok: true };
-    }
-
-    case 'SET_DOMAIN_TAG_REMINDERS_ENABLED': {
-      state.domainTagging ??= sanitizeDomainTagging(undefined);
-      state.domainTagging.enabled = msg.enabled === true;
-      persistAndBroadcast(true);
-      return { ok: true };
-    }
-
     case 'UPDATE_SETTINGS': {
       state.settings = msg.settings as Settings;
       // Re-evaluate auto-tags for all open tabs
@@ -3873,20 +4097,57 @@ async function executeMessage(msg: RuntimeMessage): Promise<unknown> {
 function handleMessage(msg: RuntimeMessage): Promise<unknown> {
   const run = async () => {
     await ensureInitialized();
+    const protectionError = tabProtectionError(state, msg);
+    if (protectionError) return { ok: false, error: protectionError };
+    // Keep the selected source in memory even if the safety snapshot prunes old history.
+    const restoreSource = msg.type === 'RESTORE_SNAPSHOT' ? await snapshotStore.get(msg.snapshotId) : undefined;
+    const protectedActions: Partial<Record<RuntimeMessage['type'], string>> = {
+      CLOSE_TAB: '关闭标签前', DELETE_WORKSPACE: '解散工作区前', ARCHIVE_WORKSPACE: '归档工作区前', DELETE_ARCHIVE: '删除归档前',
+      QUICK_ORGANIZE_WORKSPACE: '整理工作区前', APPLY_AI_ORGANIZE_WORKSPACE: 'AI 整理前',
+      SMART_ORGANIZE_UNGROUPED: '智能整理前', EXECUTE_WORKSPACE_CLEANUP: '清理标签前',
+      MOVE_TAB: '移动标签前', MOVE_WORKSPACE_TO_WINDOW: '移动工作区前',
+      DELETE_DIVIDER: '删除分隔线前', DELETE_TODO: '删除待办前',
+      DELETE_WIDGET: '删除小组件前', QUICK_LINK_DELETE: '删除收藏前',
+      IMPORT_STATE: '导入备份前', RESTORE_SNAPSHOT: '恢复快照前',
+      UNDO: '撤回前', REDO: '重做前',
+    };
+    const snapshotLabel = protectedActions[msg.type];
+    if (snapshotLabel) await snapshotStore.capture(state, 'before-change', snapshotLabel);
     const label = HISTORY_LABELS[msg.type];
     const before = label ? clone(state) : null;
     const willClose = msg.type === 'CLOSE_TAB' || msg.type === 'ARCHIVE_WORKSPACE' || (msg.type === 'DELETE_WORKSPACE' && msg.closeTabs);
     const closedBefore = willClose ? await recentlyClosedTabs() : [];
     historyBusy = Boolean(label || msg.type === 'UNDO' || msg.type === 'REDO');
     if (historyBusy) persistAndBroadcast();
+    const createsTabs = ['CREATE_WORKSPACE_TAB', 'CREATE_SIBLING_TAB', 'CREATE_CHILD_TAB',
+      'DUPLICATE_TAB', 'RECOVER_WORKSPACE_TABS', 'RESTORE_SNAPSHOT', 'RESTORE_ARCHIVE', 'OPEN_QUICK_LINK'].includes(msg.type);
+    if (createsTabs) tabCreationDepth++;
     let result: unknown;
     try {
-      result = await executeMessage(msg);
+      result = await executeMessage(msg, restoreSource);
       return result;
     } finally {
+      if (createsTabs) {
+        tabCreationDepth--;
+        await flushDeferredCreatedTabs();
+      }
       if (before && label) {
-        const entry = createHistoryEntry(before, state, label);
+        let entry = createHistoryEntry(before, state, label);
         if (entry) sanitizeCloseHistory(entry);
+        if (entry && ['CREATE_WORKSPACE_TAB', 'CREATE_CHILD_TAB', 'CREATE_SIBLING_TAB', 'DUPLICATE_TAB'].includes(msg.type)) {
+          const createdId = (result as { tabId?: number } | undefined)?.tabId;
+          const owner = createdId === undefined ? undefined : state.tabs[createdId]?.workspaceId;
+          // Creation can overlap native events from unrelated tabs. Undo must
+          // own only the returned ID and the affected existing workspace tree.
+          entry.tabs = entry.tabs.filter(change => Number(change.id) === createdId ||
+            (before.tabs[Number(change.id)] && before.tabs[Number(change.id)].workspaceId === owner &&
+              state.tabs[Number(change.id)]?.workspaceId === owner));
+          entry.workspaces = entry.workspaces.filter(change => change.id === owner);
+          entry.archives = [];
+          delete entry.workspaceOrder;
+          delete entry.panelOrder;
+          if (!entry.tabs.length && !entry.workspaces.length) entry = null;
+        }
         if (entry && willClose) await captureClosedSessions(entry, closedBefore);
         recordHistory(history, entry);
         await saveHistory();

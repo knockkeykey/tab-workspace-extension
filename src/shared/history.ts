@@ -80,7 +80,7 @@ export function createHistoryEntry(before: AppState, after: AppState, label: str
       Object.fromEntries(after.workspaces.map((w) => [w.id, w])), ['chromeGroupId', 'updatedAt']
     ),
     tabs: diffEntities(before.tabs, after.tabs, [
-      'url', 'title', 'favIconUrl', 'active', 'audible', 'muted', 'status', 'discarded', 'autoTag', 'domainTag', 'lastAccessed',
+      'url', 'title', 'favIconUrl', 'active', 'audible', 'muted', 'mutedByExtension', 'status', 'discarded', 'autoTag', 'domainTag', 'lastAccessed', 'positionPinned',
     ]),
     archives: diffEntities(
       Object.fromEntries(before.archives.map((a) => [a.id, a])),

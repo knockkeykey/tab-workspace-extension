@@ -11,13 +11,13 @@ const { outputFiles } = await build({
     get state() { return state; }, get history() { return history; },
     setState(next) { state = next; initPromise = Promise.resolve(); registerTrackedWindow(1, true); registerTrackedWindow(2); },
     restart() { initPromise = null; history = { undo: [], redo: [] }; },
-    settleGroups() { internalGroupingTabs.clear(); internalTabMoveDepth = 0; },
+    settleGroups() { internalGroupingTabs.clear(); internalMovingTabs.clear(); internalActiveTabMoves.clear(); internalMovingSourceWindows.clear(); },
     initial: createInitialState, message: handleMessage,
   };`, resolveDir: fileURLToPath(new URL('../src/background/', import.meta.url)), loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
 
-function setup({ sessions = true, lateClose = false, loadingRestore = false, restoredGroupId = -1 } = {}) {
+function setup({ sessions = true, lateClose = false, loadingRestore = false, restoredGroupId = -1, restoreWindowId } = {}) {
   const listeners = {};
   const events = (prefix) => Object.fromEntries([
     'onInstalled', 'onStartup', 'onMessage', 'onCreated', 'onUpdated', 'onRemoved',
@@ -36,6 +36,7 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
   let nextGroup = 8;
   let failCreate = false;
   let failGroup = false;
+  let focusedWindowId = 1;
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const event = async (name, ...args) => { if (listeners[name]) await listeners[name](...copy(args)); };
   const byWindow = (windowId) => [...live.values()].filter((tab) => tab.windowId === windowId).sort((a, b) => a.index - b.index);
@@ -52,7 +53,13 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
     windows: {
       ...events('windows'), WINDOW_ID_NONE: -1,
       get: async (id) => { if (!wins.has(id)) throw new Error('missing window'); return { id, type: 'normal', incognito: false }; },
-      getAll: async () => [...wins].map((id) => ({ id, type: 'normal', focused: id === 1, incognito: false })),
+      getAll: async () => [...wins].map((id) => ({ id, type: 'normal', focused: id === focusedWindowId, incognito: false })),
+      update: async (id, props) => {
+        if (!wins.has(id)) throw new Error('missing window');
+        if (props.focused) focusedWindowId = id;
+        calls.push(['windowUpdate', id, props]);
+        return { id, focused: id === focusedWindowId };
+      },
       create: async () => {
         const id = Math.max(...wins) + 1;
         wins.add(id);
@@ -71,6 +78,16 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
       ...events('tabs'),
       query: async (query) => [...live.values()].filter((tab) => query.windowId === undefined || query.windowId === tab.windowId).map(copy),
       get: async (id) => { if (!live.has(id)) throw new Error('missing tab'); return copy(live.get(id)); },
+      update: async (id, props) => {
+        const tab = live.get(id);
+        if (!tab) throw new Error('missing tab');
+        if (props.active) {
+          for (const candidate of byWindow(tab.windowId)) candidate.active = candidate.id === id;
+          await event('tabs.onActivated', { tabId: id, windowId: tab.windowId });
+        }
+        calls.push(['tabUpdate', id, props]);
+        return copy(tab);
+      },
       create: async (props) => {
         if (failCreate) throw new Error('creation refused');
         const windowId = props.windowId ?? 1;
@@ -121,8 +138,10 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
       const index = recent.findIndex((tab) => tab.sessionId === sessionId);
       if (index < 0) throw new Error('session expired');
       const saved = recent.splice(index, 1)[0];
-      const tab = { ...saved, id: nextId++, groupId: restoredGroupId };
+      const tab = { ...saved, id: nextId++, groupId: restoredGroupId, windowId: restoreWindowId ?? saved.windowId, active: true };
       delete tab.sessionId;
+      for (const candidate of byWindow(tab.windowId)) candidate.active = false;
+      focusedWindowId = tab.windowId;
       live.set(tab.id, tab);
       await event('tabs.onCreated', loadingRestore ? { ...tab, url: '', status: 'loading' } : tab);
       if (loadingRestore) await event('tabs.onUpdated', tab.id, { url: tab.url }, tab);
@@ -154,6 +173,36 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
 
 const tag = (tabId, label) => ({ type: 'SET_TAB_TAG', tabId, tag: { label, tone: 'soft' } });
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+for (const sessions of [true, false]) for (const closeActive of [true, false]) {
+  test(`undo close keeps the current page selected through repeated undo/redo (sessions=${sessions}, close active=${closeActive})`, async () => {
+    const { h, live, chrome } = setup({ sessions });
+    await chrome.tabs.update(3, { active: true });
+    if (closeActive) await chrome.tabs.update(1, { active: true });
+    await h.message({ type: 'CLOSE_TAB', tabId: 1, includeSubtree: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+      assert.equal(live.get(3).active, true);
+      assert.equal(h.state.tabs[3].active, true);
+      assert.equal(Object.values(h.state.tabs).filter(tab => tab.active).length, 1);
+      if (attempt === 0) assert.equal((await h.message({ type: 'REDO' })).ok, true);
+    }
+  });
+}
+
+for (const failGroup of [false, true]) {
+  test(`session restore into another window preserves both selections and focused window (group failure=${failGroup})`, async () => {
+    const { h, live, chrome, failGrouping } = setup({ restoreWindowId: 2 });
+    await chrome.tabs.update(3, { active: true });
+    live.set(4, { ...live.get(3), id: 4, windowId: 2, active: true });
+    await h.message({ type: 'CLOSE_TAB', tabId: 1, includeSubtree: true });
+    if (failGroup) failGrouping();
+    assert.equal((await h.message({ type: 'UNDO' })).ok, !failGroup);
+    assert.equal(live.get(3).active, true);
+    assert.equal(live.get(4).active, true);
+    assert.equal((await chrome.windows.getAll()).find(win => win.focused).id, 1);
+  });
+}
 
 for (const external of [false, true]) for (const loadingRestore of [false, true]) {
   test(`native reopen after moving under an ungrouped parent cannot return to the old Chrome group (external close=${external}, loading=${loadingRestore})`, async () => {

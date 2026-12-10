@@ -19,15 +19,10 @@ export interface TagBadge {
 }
 
 export interface DomainTagRecord {
-  visits: number[];
-  lastVisitedAt: number;
-  tag?: TagBadge;
-  ignored?: boolean;
-  snoozedUntil?: number;
+  tag: TagBadge;
 }
 
 export interface DomainTaggingState {
-  enabled: boolean;
   hosts: Record<string, DomainTagRecord>;
 }
 
@@ -157,8 +152,10 @@ export interface TabNode {
   active: boolean;
   audible: boolean;
   muted: boolean;
+  mutedByExtension?: boolean; // derived from Chrome's mutedInfo.extensionId
   status?: 'loading' | 'complete';
   collapsed: boolean;
+  positionPinned?: boolean; // fixed in the tree; independent of Chrome native pinning
   autoTag: TagBadge | null;
   manualTag: TagBadge | null;
   domainTag?: TagBadge | null; // derived from the saved exact-host label
@@ -286,6 +283,11 @@ export interface ToastMessage {
 
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
+  | { type: 'LIST_SNAPSHOTS' }
+  | { type: 'CREATE_SNAPSHOT'; scheduled?: boolean }
+  | { type: 'GET_SNAPSHOT'; snapshotId: string }
+  | { type: 'CONFIGURE_SNAPSHOTS'; intervalMinutes: number }
+  | { type: 'RESTORE_SNAPSHOT'; snapshotId: string; workspaceIds: string[]; includeUngrouped?: boolean; includeExtras?: boolean; windowId?: number }
   | { type: 'RECOVER_WORKSPACE_TABS'; workspaceId?: string }
   | { type: 'UNDO' | 'REDO' }
   | { type: 'CREATE_WORKSPACE_WITH_TAB'; tabId: number; windowId?: number }
@@ -374,18 +376,18 @@ export type RuntimeMessage =
   | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
+  | { type: 'SET_TABS_MUTED'; tabIds: number[]; muted: boolean }
   | { type: 'RETURN_TO_RECENT_TAB'; windowId: number; tabId?: number }
   | { type: 'CREATE_WORKSPACE_TAB'; workspaceId: string | null; windowId?: number }
   | { type: 'CREATE_SIBLING_TAB'; sourceTabId: number }
   | { type: 'CREATE_CHILD_TAB'; parentTabId: number }
   | { type: 'DUPLICATE_TAB'; tabId: number }
+  | { type: 'SET_TAB_POSITION_PINNED'; tabId: number; pinned: boolean }
   | { type: 'CLOSE_TAB'; tabId: number; includeSubtree?: boolean }
   | { type: 'TOGGLE_TAB_COLLAPSE'; tabId: number }
   | { type: 'SET_TAB_TAG'; tabId: number; tag: TagBadge | null }
   | { type: 'SET_TAB_EMOJI'; tabId: number; emoji: string | null }
   | { type: 'SET_DOMAIN_TAG'; host: string; tag: TagBadge | null }
-  | { type: 'DOMAIN_TAG_REMINDER_ACTION'; host: string; action: 'snooze' | 'ignore' | 'restore' }
-  | { type: 'SET_DOMAIN_TAG_REMINDERS_ENABLED'; enabled: boolean }
   | {
       type: 'MOVE_TAB';
       tabId: number;

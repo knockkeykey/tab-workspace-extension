@@ -7,14 +7,16 @@ import {
   Loader2,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   SmilePlus,
   Tag,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
+import { positionLockedTabIds, TAB_PINNED_ERROR } from '../../shared/tabProtection';
 import { sendMessage } from '../../shared/runtime';
+import { TabFavicon } from '../../shared/TabFavicon';
 import { getEffectiveTag } from '../../shared/tagEngine';
 import { getTagEmojiLabel, isValidTagEmojiId } from '../../shared/tagEmojis';
 import type { TreeTabItem, WorkspaceTreeRow } from '../../shared/tree';
@@ -22,6 +24,7 @@ import type { TabNode, TagTone, WorkspaceDivider, WorkspaceRootEntry } from '../
 import { TabPopover } from './TabPopover';
 import { TagEmojiIcon, TagEmojiPickerPanel } from './TagEmojiPicker';
 import { useTreeRemovalMotion } from './useTreeRemovalMotion';
+import '../../shared/domainTagging.css';
 
 // Share the rendered geometry with all drag hit areas and insertion indicators.
 const DEFAULT_INDENT_STEP = 16;
@@ -41,6 +44,7 @@ type OriginGroup = {
 
 
 interface TabTreeProps {
+  positionLocks?: Set<number>;
   items?: TreeTabItem[];
   rows?: WorkspaceTreeRow[];
   workspaceId: string | null;
@@ -82,6 +86,7 @@ const TONES: Array<{ id: TagTone; label: string }> = [
 ];
 
 export const TabTree: React.FC<TabTreeProps> = ({
+  positionLocks,
   items,
   rows,
   workspaceId,
@@ -124,6 +129,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     item.children.forEach(collectNodes);
   };
   effectiveRows.forEach(row => { if (row.kind === 'tab') collectNodes(row.item); });
+  const lockedTabIds = positionLocks ?? positionLockedTabIds(Object.fromEntries(visibleNodes));
   const maxDepthOf = (item: TreeTabItem): number =>
     Math.max(item.depth, ...item.children.map(maxDepthOf));
   const maxDepth = Math.max(1, ...effectiveRows.map((row) => row.kind === 'tab' ? maxDepthOf(row.item) : 0));
@@ -530,6 +536,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const { node, children, depth } = item;
     const ancestors = [...parentAncestors, node];
     const hasChildren = children.length > 0;
+    const isPositionLocked = lockedTabIds.has(node.tabId);
     const tag = getEffectiveTag(node);
     const activeEmoji = node.tagEmoji && isValidTagEmojiId(node.tagEmoji) ? node.tagEmoji : null;
     const isLocated = locatedTabId === node.tabId;
@@ -547,6 +554,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
     const details = [
       node.title || node.url || '新标签页',
       node.url,
+      node.positionPinned ? '已固定位置；请在“更多”中解除固定后再移动或关闭' : '',
       sourceTitle ? `来自：${sourceTitle}` : '',
       displayedTag ? `标签：${displayedTag.label}` : '',
       depth > 0 ? ancestors.map((ancestor) => ancestor.title || ancestor.url || '新标签页').join(' › ') : '',
@@ -559,6 +567,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
       activeTabDrop !== null && (activeTabDrop.mode === 'before' || activeTabDrop.mode === 'after');
     const indicatorLeft = isDropLine ? (activeTabDrop.targetDepth - depth) * indentStep : 0;
 
+    const isSounding = node.audible && !node.muted;
     const isPrimaryActive =
       node.active && (currentWindowId === null || node.windowId === currentWindowId);
     const isSecondaryActive =
@@ -578,6 +587,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             linkedTabs.has(node.tabId) ? 'is-origin-related' : '',
             isPrimaryActive ? 'is-active' : '',
             isSecondaryActive ? 'is-window-active' : '',
+            isSounding ? 'is-audible' : '',
             node.discarded ? 'is-discarded' : '',
             isLocated ? 'locate-pulse' : '',
             isNestOver ? 'drag-over-tab' : '',
@@ -589,9 +599,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
           onMouseLeave={() => setRelatedTabId(null)}
           onFocus={() => setRelatedTabId(node.tabId)}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setRelatedTabId(null); }}
-          draggable={!isEditingTag && !isMenuOpen}
+          draggable={!isPositionLocked && !isEditingTag && !isMenuOpen}
           tabIndex={0}
-          aria-label={node.title || node.url || '新标签页'}
+          aria-label={`${node.title || node.url || '新标签页'}${isSounding ? '（正在播放音频）' : ''}${node.positionPinned ? '（已固定）' : ''}`}
           onKeyDown={(e) => {
             if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
@@ -600,6 +610,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           }}
           onDragStart={(e) => {
             e.stopPropagation();
+            if (isPositionLocked) { e.preventDefault(); return; }
             e.dataTransfer.setData('text/plain', String(node.tabId));
             onDragStartTab(node.tabId);
           }}
@@ -709,6 +720,35 @@ export const TabTree: React.FC<TabTreeProps> = ({
           }}
           onClick={() => sendMessage({ type: 'ACTIVATE_TAB', tabId: node.tabId })}
         >
+          {isSounding && (
+            <span className="tab-audio-wave-bg" aria-hidden="true">
+              <span className="tab-audio-wave-layer tab-audio-wave-layer-1">
+                <svg
+                  className="tab-audio-wave-svg"
+                  viewBox="0 0 400 32"
+                  preserveAspectRatio="none"
+                >
+                  <path
+                    className="tab-audio-wave-fill"
+                    d="M0 26 C38 26 62 15 100 15 C138 15 162 26 200 26 C238 26 262 15 300 15 C338 15 362 26 400 26 L400 32 L0 32 Z"
+                  />
+                </svg>
+              </span>
+              <span className="tab-audio-wave-layer tab-audio-wave-layer-2">
+                <svg
+                  className="tab-audio-wave-svg"
+                  viewBox="0 0 400 32"
+                  preserveAspectRatio="none"
+                >
+                  <path
+                    className="tab-audio-wave-fill"
+                    d="M0 17 C36 17 64 27 100 27 C136 27 164 17 200 17 C236 17 264 27 300 27 C336 27 364 17 400 17 L400 32 L0 32 Z"
+                  />
+                </svg>
+              </span>
+            </span>
+          )}
+
           {draggedTabId !== null && depth > 0 && (
             <div
               className="tab-row-drag-gutter"
@@ -746,27 +786,28 @@ export const TabTree: React.FC<TabTreeProps> = ({
             <span className="tab-status-icon">
               <Loader2 size={14} className="spin" />
             </span>
-          ) : node.favIconUrl ? (
-            <img className="tab-favicon" src={node.favIconUrl} alt="" />
           ) : (
-            <span className="tab-favicon-fallback">
-              <Globe size={11} />
-            </span>
+            <TabFavicon src={node.favIconUrl} className="tab-favicon" fallback={
+              <span className="tab-favicon-fallback">
+                <Globe size={11} />
+              </span>
+            } />
           )}
 
           <span className="tab-title" title={details}>
             {node.title || node.url || '新标签页'}
           </span>
 
-          {windowBadgeLabel && (
-            <span className="tab-window-badge" title={`位于 ${windowBadgeLabel}`}>
-              {windowBadgeLabel}
+          {node.positionPinned && (
+            <span className="tab-position-pin" role="img" aria-label="已固定位置"
+              title="已固定位置；请在“更多”中解除固定后再移动或关闭">
+              <Pin size={12} />
             </span>
           )}
 
-          {node.audible && (
-            <span className="tab-status-icon" title={node.muted ? '已静音' : '正在播放音频'}>
-              {node.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+          {windowBadgeLabel && (
+            <span className="tab-window-badge" title={`位于 ${windowBadgeLabel}`}>
+              {windowBadgeLabel}
             </span>
           )}
 
@@ -842,8 +883,9 @@ export const TabTree: React.FC<TabTreeProps> = ({
             </button>}
             <button
               className="icon-btn icon-btn-sm tab-quick-close"
-              title="关闭标签（按住 Shift / Alt 点击关闭整棵子树）"
+              title={isPositionLocked ? TAB_PINNED_ERROR : "关闭标签（按住 Shift / Alt 点击关闭整棵子树）"}
               aria-label="关闭标签"
+              disabled={isPositionLocked}
               onClick={(e) =>
                 sendMessage({
                   type: 'CLOSE_TAB',
@@ -882,12 +924,23 @@ export const TabTree: React.FC<TabTreeProps> = ({
                 setEditingTagTabId(null);
                 setEmojiPickerTabId(node.tabId);
               }}><SmilePlus size={12} />{activeEmoji ? '更换标签表情' : '添加标签表情'}<kbd className="tab-menu-shortcut" aria-hidden="true">E</kbd></button>
+              <button className="popover-item" role="menuitem" aria-keyshortcuts="P"
+                title={node.positionPinned ? '解除后可移动和关闭标签页' : '保留当前树位置，防止在扩展内误移或误删'}
+                onClick={() => {
+                  setMenuTabId(null);
+                  popoverAnchor.focus();
+                  sendMessage({ type: 'SET_TAB_POSITION_PINNED', tabId: node.tabId, pinned: !node.positionPinned });
+                }}>
+                {node.positionPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                {node.positionPinned ? '解除固定' : '固定标签页'}
+                <kbd className="tab-menu-shortcut" aria-hidden="true">P</kbd>
+              </button>
               <div className="popover-divider" role="separator" />
-              <button className="popover-item danger" role="menuitem" aria-keyshortcuts="X" onClick={(e) => {
+              <button className="popover-item danger" role="menuitem" aria-keyshortcuts="X" disabled={isPositionLocked} title={isPositionLocked ? TAB_PINNED_ERROR : undefined} onClick={(e) => {
                 setMenuTabId(null);
                 sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: e.altKey || e.shiftKey });
               }}><X size={13} />关闭标签<kbd className="tab-menu-shortcut" aria-hidden="true">X</kbd></button>
-              {hasChildren && <button className="popover-item danger" role="menuitem" aria-keyshortcuts="Shift+X" onClick={() => {
+              {hasChildren && <button className="popover-item danger" role="menuitem" aria-keyshortcuts="Shift+X" disabled={isPositionLocked} title={isPositionLocked ? TAB_PINNED_ERROR : undefined} onClick={() => {
                 setMenuTabId(null);
                 sendMessage({ type: 'CLOSE_TAB', tabId: node.tabId, includeSubtree: true });
               }}><X size={13} />关闭整棵子树<kbd className="tab-menu-shortcut" aria-hidden="true">Shift+X</kbd></button>}

@@ -1,3 +1,4 @@
+import { positionLockedTabIds } from '../shared/tabProtection';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -24,7 +25,6 @@ import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
 import type { SmartOrganizeGroup } from '../shared/smartOrganize';
 import { SmartOrganizeDialog } from './components/SmartOrganizeDialog';
-import { DomainTagReminder } from './components/DomainTagReminder';
 import { applyTheme } from '../shared/theme';
 import { buildTabTree } from '../shared/tree';
 import type {
@@ -94,6 +94,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   forceOpenAddMenu = false,
 }) => {
   const [state, setState] = useState<AppState | null>(staticState ?? null);
+  const positionLocks = positionLockedTabIds(state?.tabs ?? {});
   const [currentWindowId, setCurrentWindowId] = useState<number | null>(null);
   const [isIncognitoWindow, setIsIncognitoWindow] = useState(false);
   const [viewScope, setViewScope] = useState<'current' | number>('current');
@@ -110,6 +111,17 @@ export const App: React.FC<SidePanelAppProps> = ({
   const lastToastRef = useRef<string>('');
   if (toast) lastToastRef.current = toast;
   const toastPresence = usePresence(Boolean(toast), 140);
+  const toolbarLayoutRef = useRef<HTMLDivElement>(null);
+  const playingPresence = usePresence(Object.values(state?.tabs ?? {}).some(tab =>
+    (tab.audible && !tab.muted) || (tab.muted && tab.mutedByExtension)), 140);
+  // Measure from the stable header, since the right-aligned toolbar changes
+  // width and position when the audio button mounts or finishes exiting.
+  useFlipList(toolbarLayoutRef, String(playingPresence.mounted), {
+    itemSelector: '.sp-actions > [data-toolbar-key]',
+    keyAttr: 'toolbarKey',
+    duration: 200,
+    resetOnResize: true,
+  });
   const [smartHelpOpen, setSmartHelpOpen] = useState(false);
   const [smartBusy, setSmartBusy] = useState(false);
   const smartLock = useRef(false);
@@ -715,13 +727,15 @@ export const App: React.FC<SidePanelAppProps> = ({
 
   const handleMoveWorkspaceToCurrentWindow = async (ws: Workspace) => {
     if (currentWindowId === null) return;
-    const res = await sendMessage<{ ok: boolean }>({
+    const res = await sendMessage<{ ok: boolean; error?: string }>({
       type: 'MOVE_WORKSPACE_TO_WINDOW',
       workspaceId: ws.id,
       targetWindowId: currentWindowId,
     });
     if (res?.ok) {
       showToast(`已将「${ws.name}」移至当前窗口`);
+    } else {
+      showToast(res?.error || '移动未完成，请重试');
     }
   };
 
@@ -919,6 +933,7 @@ export const App: React.FC<SidePanelAppProps> = ({
 
     return (
       <WorkspaceCard
+        positionLocks={positionLocks}
         key={`ws-${entry.ws.id}`}
         workspace={entry.ws}
         tabs={entry.tabs}
@@ -1062,6 +1077,7 @@ export const App: React.FC<SidePanelAppProps> = ({
         <Collapsible open={isSearching || !collapsed}>
           <div className="ws-body">
             <TabTree
+              positionLocks={positionLocks}
               items={tree}
               workspaceId={null}
               currentWindowId={currentWindowId}
@@ -1098,7 +1114,7 @@ export const App: React.FC<SidePanelAppProps> = ({
   return (
     <div className={`sp-shell ${embedded ? 'is-embedded' : ''}`}>
       <header className="sp-header">
-        <div className="sp-header-row">
+        <div className="sp-header-row" ref={toolbarLayoutRef}>
           <div className="sp-search-bar" title="搜索标签页、链接、标签或工作区 (⌘K)">
             <Search size={13} className="sp-search-icon" />
             <input
@@ -1135,6 +1151,7 @@ export const App: React.FC<SidePanelAppProps> = ({
 
           <div className="sp-actions">
             <button
+              data-toolbar-key="undo"
               className="icon-btn"
               aria-label={state?.history?.undoLabel ? `撤回：${state.history.undoLabel}` : '撤回'}
               title={state?.history?.undoLabel ? `撤回：${state.history.undoLabel} (⌘Z / Ctrl+Z)` : '暂无可撤回的操作'}
@@ -1142,6 +1159,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               onClick={() => void handleHistory('UNDO')}
             ><Undo2 size={15} /></button>
             <button
+              data-toolbar-key="redo"
               className="icon-btn"
               aria-label={state?.history?.redoLabel ? `重做：${state.history.redoLabel}` : '重做'}
               title={state?.history?.redoLabel ? `重做：${state.history.redoLabel} (⌘⇧Z / Ctrl+Shift+Z)` : '暂无可重做的操作'}
@@ -1149,15 +1167,16 @@ export const App: React.FC<SidePanelAppProps> = ({
               onClick={() => void handleHistory('REDO')}
             ><Redo2 size={15} /></button>
             <button
+              data-toolbar-key="collapse"
               className="icon-btn"
               title={hasExpandedSections ? '全部折叠工作区' : '全部展开工作区'}
               onClick={handleToggleCollapseAll}
             >
               {hasExpandedSections ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
             </button>
-            <PlayingTabsButton tabs={state?.tabs} currentWindowId={currentWindowId}
-              windowLabelMap={windowLabelMap} onShowToast={showToast} />
+            <PlayingTabsButton tabs={state?.tabs} presence={playingPresence} onShowToast={showToast} />
             <button
+              data-toolbar-key="locate"
               className="icon-btn"
               title="定位当前标签所在工作区"
               onClick={handleLocate}
@@ -1171,7 +1190,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               currentWindowId={currentWindowId}
               onShowToast={showToast}
             />
-            <div className="sp-add-wrap" ref={addMenuRef}>
+            <div className="sp-add-wrap" ref={addMenuRef} data-toolbar-key="add">
               <button
                 className={`icon-btn ${showAddMenu ? 'is-active' : ''}`}
                 title="新建标签页、工作区或小组件"
@@ -1207,6 +1226,7 @@ export const App: React.FC<SidePanelAppProps> = ({
             <button
               className="icon-btn"
               title="归档"
+              data-toolbar-key="archive"
               onClick={() => openExtensionPage('archive.html')}
             >
               <Archive size={15} />
@@ -1214,6 +1234,7 @@ export const App: React.FC<SidePanelAppProps> = ({
             <button
               className="icon-btn"
               title="设置"
+              data-toolbar-key="settings"
               onClick={() => openExtensionPage('options.html')}
             >
               <Settings size={15} />
@@ -1280,8 +1301,6 @@ export const App: React.FC<SidePanelAppProps> = ({
 
       <div className="sp-body-row">
         <main className="sp-content" ref={contentRef}>
-        {!isSearching && state && <DomainTagReminder state={state} windowId={currentWindowId}
-          onSaved={() => showToast('域名标签已保存，以后访问自动沿用')} />}
         {!isSearching && state && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页

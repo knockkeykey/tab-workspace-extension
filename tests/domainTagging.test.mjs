@@ -19,13 +19,11 @@ const host = 'hub.ihapilive.com';
 const url = `https://${host}/fe-app-feature/ai-customer-service/index.html#/aiChat`;
 const now = new Date(2026, 11, 9, 12).getTime();
 const day = 86_400_000;
-const navigation = (patch = {}) => ({ url, frameId: 0, transitionType: 'typed', transitionQualifiers: [], ...patch });
 const sample = (tabId = 1, patch = {}) => ({ tabId, windowId: 1, url, title: 'Hapi', workspaceId: 'ws',
   parentTabId: null, manualTag: null, autoTag: null, active: false, audible: false, ...patch });
-function visits(times = [now - day, now - day + 1000, now]) {
+function sampleState() {
   const state = api.createInitialState();
   state.tabs[1] = sample();
-  for (const time of times) api.recordDomainVisit(state, navigation(), time);
   return state;
 }
 
@@ -40,59 +38,11 @@ test('exact hostname unifies business routes, parameters, protocol, port; subdom
   }
 });
 
-test('requires three visits over at least two local dates in rolling seven days', () => {
-  assert.equal(api.getDomainReminder(visits(), 1, now), host);
-  assert.equal(api.getDomainReminder(visits([now, now + 1, now + 2]), 1, now + 3), null);
-  assert.equal(api.getDomainReminder(visits([now - day, now]), 1, now), null);
-  assert.equal(api.getDomainReminder(visits([now - 8 * day, now - 7 * day, now]), 1, now), null);
-  assert.equal(api.getDomainReminder(visits(), 2, now), null);
-  assert.equal(api.getDomainReminder(visits(), null, now), null);
-});
-
-test('reloads, restoration, forward/back, redirects, subframes and prerenders never count', () => {
-  const state = api.createInitialState();
-  for (const patch of [
-    { transitionType: 'reload' }, { transitionType: 'auto_toplevel' },
-    { transitionQualifiers: ['forward_back'] }, { transitionQualifiers: ['client_redirect'] },
-    { frameId: 1 }, { documentLifecycle: 'prerender' },
-  ]) assert.equal(api.recordDomainVisit(state, navigation(patch), now), false);
-  assert.deepEqual(plain(state.domainTagging.hosts), {});
-  assert.equal(api.recordDomainVisit(state, navigation({ transitionType: 'link', transitionQualifiers: ['server_redirect'] }), now), true);
-});
-
-test('a busy day retains its latest visits so rolling-window expiry cannot hide a qualifying late visit', () => {
-  const state = visits([now - 6 * day, now - 6 * day + 1000, now - 6 * day + 2000, now - 6 * day + 3600000]);
-  api.recordDomainVisit(state, navigation(), now);
-  api.recordDomainVisit(state, navigation(), now + 1000);
-  // The first three early visits have aged out, but the later visit still counts.
-  assert.equal(api.getDomainReminder(state, 1, now + day + 3000), host);
-});
-
-test('snooze persists seven days, then needs current qualifying visits; ignore persists until restored', () => {
-  const state = visits();
-  api.respondToDomainReminder(state, host, 'snooze', now);
-  api.recordDomainVisit(state, navigation(), now + day);
-  assert.equal(api.getDomainReminder(state, 1, now + 6 * day), null);
-  assert.equal(api.getDomainReminder(state, 1, now + 8 * day), null);
-  api.recordDomainVisit(state, navigation(), now + 8 * day);
-  api.recordDomainVisit(state, navigation(), now + 9 * day);
-  api.recordDomainVisit(state, navigation(), now + 9 * day + 1000);
-  assert.equal(api.getDomainReminder(state, 1, now + 9 * day + 1000), host);
-  api.respondToDomainReminder(state, host, 'ignore', now + 9 * day);
-  assert.equal(api.recordDomainVisit(state, navigation(), now + 10 * day), false);
-  const restored = api.sanitizeDomainTagging(plain(state.domainTagging), now + 100 * day);
-  assert.equal(restored.hosts[host].ignored, true);
-  state.domainTagging = restored;
-  api.respondToDomainReminder(state, host, 'restore', now + 100 * day);
-  assert.equal(api.getDomainReminder(state, 1, now + 100 * day), null);
-  assert.equal(state.domainTagging.hosts[host].visits.length, 0);
-});
-
 test('user label survives reopening and follows exact host, manual override wins, removal restores rule', () => {
-  const state = visits();
+  const state = sampleState();
   state.tabs[2] = sample(2, { url: `https://${host}/other#business`, manualTag: { label: '单页备注', tone: 'soft' } });
   state.tabs[3] = sample(3, { url: 'https://admin.ihapilive.com' });
-  assert.equal(api.setDomainTag(state, host, { label: ' Hapi生产客户端 ', tone: 'medium' }, now), true);
+  assert.equal(api.setDomainTag(state, host, { label: ' Hapi生产客户端 ', tone: 'medium' }), true);
   assert.equal(api.getEffectiveTag(state.tabs[1]).label, 'Hapi生产客户端');
   assert.equal(api.getEffectiveTag(state.tabs[2]).label, '单页备注');
   assert.equal(api.getEffectiveTag(state.tabs[3]), null);
@@ -100,48 +50,38 @@ test('user label survives reopening and follows exact host, manual override wins
   state.tabs[4] = sample(4);
   api.refreshDomainTags(state);
   assert.equal(api.getEffectiveTag(state.tabs[4]).label, 'Hapi生产客户端');
-  assert.equal(api.recordDomainVisit(state, navigation(), now + day), false);
-  assert.equal(api.getDomainReminder(state, 1, now + day), null);
   state.tabs[4].autoTag = { label: '原来的自动规则', tone: 'soft' };
-  api.setDomainTag(state, host, null, now + day);
+  api.setDomainTag(state, host, null);
   assert.equal(api.getEffectiveTag(state.tabs[4]).label, '原来的自动规则');
-  assert.equal(api.getDomainReminder(state, 1, now + day), null);
 });
 
-test('turning reminders off stops collecting and prompting without losing labels or ignores', () => {
-  const state = visits();
-  state.domainTagging.enabled = false;
-  assert.equal(api.recordDomainVisit(state, navigation(), now + day), false);
-  assert.equal(api.getDomainReminder(state, 1, now), null);
-  api.setDomainTag(state, host, { label: 'Hapi生产客户端', tone: 'medium' }, now);
-  assert.equal(api.getEffectiveTag(state.tabs[1]).label, 'Hapi生产客户端');
-});
-
-test('local persistence migrates old installs, keeps domain choices and drops expired activity', async () => {
-  let saved = { settings: {} };
+test('loading older data retains labels and discards all reminder choices and visit activity', async () => {
+  let saved = { settings: {}, domainTagging: { enabled: true, hosts: {
+    [host]: { tag: { label: ' Hapi生产客户端 ', tone: 'medium' }, visits: [now], lastVisitedAt: now, snoozedUntil: now + day },
+    'ignored.test': { ignored: true, visits: [], lastVisitedAt: 0 },
+    'visited.test': { visits: [now], lastVisitedAt: now },
+  } } };
   context.chrome = { storage: { local: {
     get: async () => ({ [api.STORAGE_KEY]: saved }),
     set: async value => { saved = plain(value[api.STORAGE_KEY]); },
   } } };
-  let state = await api.loadAppState();
-  assert.equal(state.domainTagging.enabled, true);
-  const timestamp = Date.now();
-  api.setDomainTag(state, host, { label: 'Hapi生产客户端', tone: 'medium' }, timestamp);
-  api.respondToDomainReminder(state, 'example.com', 'ignore', timestamp);
-  state.domainTagging.hosts['expired.test'] = { visits: [timestamp - 10 * day], lastVisitedAt: timestamp - 10 * day };
+  const state = await api.loadAppState();
+  assert.deepEqual(plain(state.domainTagging), { hosts: {
+    [host]: { tag: { label: 'Hapi生产客户端', tone: 'medium' } },
+  } });
   await api.saveAppState(state);
-  state = await api.loadAppState();
-  assert.equal(state.domainTagging.hosts[host].tag.label, 'Hapi生产客户端');
-  assert.equal(state.domainTagging.hosts['example.com'].ignored, true);
-  assert.equal(state.domainTagging.hosts['expired.test'], undefined);
+  assert.deepEqual(saved.domainTagging, plain(state.domainTagging));
   assert.equal(api.setDomainTag(state, host, { label: '  ', tone: 'soft' }), false);
+  api.setDomainTag(state, host, null);
+  assert.deepEqual(plain(state.domainTagging), { hosts: {} });
+  assert.deepEqual(plain(api.sanitizeDomainTagging(undefined)), { hosts: {} });
   delete context.chrome;
 });
 
 test('a user-labeled domain protects matching pages from automatic noise cleanup', () => {
-  const state = visits();
+  const state = sampleState();
   state.tabs[1].lastAccessed = now - 30 * day;
-  api.setDomainTag(state, host, { label: 'Hapi生产客户端', tone: 'medium' }, now);
+  api.setDomainTag(state, host, { label: 'Hapi生产客户端', tone: 'medium' });
   const plan = api.planWorkspaceCleanup('ws', [state.tabs[1]], state.settings, now);
   assert.equal(plan.protectedCount, 1);
   assert.equal(plan.candidates.length, 0);
@@ -156,38 +96,36 @@ const bundled = await build({
   bundle: true, write: false, format: 'iife', platform: 'node',
 });
 
-test('background wires real navigation and runtime actions, excludes incognito, exports/imports choices', async () => {
-  let onCommitted;
-  let incognito = false;
+test('background keeps saved labels and backup support without subscribing to visit tracking', async () => {
+  let visitListeners = 0;
   const saved = {};
   const inert = new Proxy({}, { get: (_, key) => String(key).startsWith('on') ? { addListener() {} } : async () => undefined });
   const chrome = {
     runtime: inert, windows: inert, alarms: inert, notifications: inert, sidePanel: inert, tabGroups: inert,
-    webNavigation: { onCommitted: { addListener(fn) { onCommitted = fn; } } },
-    tabs: new Proxy({}, { get: (_, key) => key === 'get' ? async () => ({ id: 1, windowId: 1, incognito })
-      : String(key).startsWith('on') ? { addListener() {} } : async () => undefined }),
-    storage: { local: { set: async data => Object.assign(saved, plain(data)) }, session: { set: async () => {} } },
+    webNavigation: { onCommitted: { addListener() { visitListeners++; } } },
+    tabs: inert,
+    storage: { local: { get: async () => plain(saved), set: async data => Object.assign(saved, plain(data)) }, session: { set: async () => {} } },
   };
   const ctx = vm.createContext({ chrome, console, URL, setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(bundled.outputFiles[0].text, ctx);
+  assert.equal(visitListeners, 0);
   const h = ctx.harness;
   const state = h.initial(); state.tabs[1] = sample(); h.setState(state);
-  await onCommitted({ ...navigation(), tabId: 1 });
-  assert.equal(h.state.domainTagging.hosts[host].visits.length, 1);
-  await onCommitted({ ...navigation({ transitionType: 'reload' }), tabId: 1 });
-  incognito = true;
-  await onCommitted({ ...navigation(), tabId: 1 });
-  assert.equal(h.state.domainTagging.hosts[host].visits.length, 1);
-  incognito = false;
   await h.message({ type: 'SET_DOMAIN_TAG', host, tag: { label: 'Hapi生产客户端', tone: 'medium' } });
   assert.equal(h.refresh({ id: 5, windowId: 1, index: 1, url }).domainTag.label, 'Hapi生产客户端');
-  await h.message({ type: 'SET_DOMAIN_TAG_REMINDERS_ENABLED', enabled: false });
   const exported = await h.message({ type: 'EXPORT_STATE' });
-  assert.equal(exported.data.domainTagging.enabled, false);
+  assert.deepEqual(plain(exported.data.domainTagging), { hosts: {
+    [host]: { tag: { label: 'Hapi生产客户端', tone: 'medium' } },
+  } });
   assert.equal(saved[api.STORAGE_KEY].domainTagging.hosts[host].tag.label, 'Hapi生产客户端');
   await h.message({ type: 'IMPORT_STATE', payload: { domainTagging: { enabled: true, hosts: {
     'example.com': { visits: [], lastVisitedAt: 0, ignored: true },
+    [host]: { tag: { label: '导入的标签', tone: 'soft' }, visits: [now], lastVisitedAt: now },
   } } } });
-  assert.equal(h.state.domainTagging.hosts['example.com'].ignored, true);
+  assert.deepEqual(plain(h.state.domainTagging), { hosts: {
+    [host]: { tag: { label: '导入的标签', tone: 'soft' } },
+  } });
+  assert.equal(h.state.tabs[1].domainTag.label, '导入的标签');
+  await h.message({ type: 'SET_DOMAIN_TAG', host, tag: null });
   assert.equal(h.state.tabs[1].domainTag, null);
 });

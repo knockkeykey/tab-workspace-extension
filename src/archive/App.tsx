@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCircle2, Circle, Globe, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Check, CheckCircle2, Circle, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useFlipList } from '../shared/motion';
 import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
+import { TabFavicon } from '../shared/TabFavicon';
 import { getTagEmojiLabel, getTagEmojiUrl, isValidTagEmojiId } from '../shared/tagEmojis';
 import { applyTheme } from '../shared/theme';
 import { buildArchivedTree, type ArchivedTreeItem } from '../shared/tree';
@@ -55,15 +56,8 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
         target="_blank"
         rel="noreferrer"
       >
-        {item.node.favIconUrl ? (
-          <img
-            src={item.node.favIconUrl}
-            alt=""
-            style={{ width: 15, height: 15, borderRadius: 4, flexShrink: 0 }}
-          />
-        ) : (
-          <Globe size={14} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
-        )}
+        <TabFavicon src={item.node.favIconUrl}
+          style={{ width: 15, height: 15, borderRadius: 4, flexShrink: 0, color: 'var(--text-tertiary)' }} />
         <span className="arc-link-title">{item.node.title || item.node.url}</span>
         {item.node.tag ? (
           <span className="tag-pill" data-tone={item.node.tag.tone} style={{ gap: 3 }}>

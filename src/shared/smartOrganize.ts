@@ -1,3 +1,4 @@
+import { positionLockedTabIds } from './tabProtection';
 import type { AppState } from './types';
 import { deriveSmartGroupRulesFromTagRules, getEffectiveTag } from './tagEngine';
 import { getDomainLabel, isTrackableUrl } from './url';
@@ -37,9 +38,10 @@ export function planSmartOrganize(
       domainMatchers.push({ name: ruleName, keywords });
     }
   }
+  const locked = positionLockedTabIds(state.tabs);
   const buckets = new Map<string, SmartOrganizeGroup>();
   for (const tab of Object.values(state.tabs)) {
-    if (tab.workspaceId !== null || (windowId !== undefined && tab.windowId !== windowId)) continue;
+    if (locked.has(tab.tabId) || tab.workspaceId !== null || (windowId !== undefined && tab.windowId !== windowId)) continue;
     const tag = getEffectiveTag(tab);
     let ruleName = tag && ((tag.ruleId ? byId.get(tag.ruleId) : undefined) ?? byLabel.get(tag.label));
     if (!ruleName && domainMatchers.length > 0 && isTrackableUrl(tab.url)) {

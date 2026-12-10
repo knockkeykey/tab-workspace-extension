@@ -120,7 +120,7 @@ export function planWorkspaceCleanup(
 
   const protectedIds = new Set<number>();
   for (const tab of workspaceTabs) {
-    if (tab.active || tab.audible || Boolean(tab.manualTag || tab.domainTag || tab.tagEmoji) || parentIds.has(tab.tabId)) {
+    if (tab.positionPinned || tab.active || tab.audible || Boolean(tab.manualTag || tab.domainTag || tab.tagEmoji) || parentIds.has(tab.tabId)) {
       protectedIds.add(tab.tabId);
     }
   }

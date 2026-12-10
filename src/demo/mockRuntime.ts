@@ -1,6 +1,7 @@
 import { collectSubtreeIds, removeTabFromTree } from '../shared/tree';
 import { planSmartOrganize } from '../shared/smartOrganize';
 import { applyHistoryEntry, createHistoryEntry, HISTORY_LABELS, historyStatus, recordHistory, type HistoryData } from '../shared/history';
+import { pinnedLayoutChanged, tabProtectionError, TAB_PINNED_ERROR } from '../shared/tabProtection';
 import { normalizeTagEmojiId, pushRecentTagEmoji } from '../shared/tagEmojis';
 import type { MockRuntimeBridge } from '../shared/runtime';
 import type {
@@ -25,7 +26,7 @@ import {
   sanitizeSedentaryConfig,
 } from '../shared/widgets';
 import { DEMO_ICONS } from './demoIcons';
-import { refreshDomainTags, respondToDomainReminder, sanitizeDomainTagging, setDomainTag } from '../shared/domainTagging';
+import { refreshDomainTags, setDomainTag } from '../shared/domainTagging';
 
 const COLORS: WorkspaceColorId[] = ['blue', 'purple', 'teal', 'orange', 'green', 'indigo', 'pink', 'red'];
 
@@ -76,28 +77,23 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
   }, 1000);
 
   const executeMessage = async <T = { ok: boolean }>(msg: RuntimeMessage): Promise<T> => {
+    const protectionError = tabProtectionError(state, msg);
+    if (protectionError) return { ok: false, error: protectionError } as T;
     switch (msg.type) {
       case 'SET_DOMAIN_TAG': {
         const ok = setDomainTag(state, msg.host, msg.tag);
         if (ok) emitState();
         return { ok } as T;
       }
-      case 'DOMAIN_TAG_REMINDER_ACTION': {
-        const ok = respondToDomainReminder(state, msg.host, msg.action);
-        if (ok) emitState();
-        return { ok } as T;
-      }
-      case 'SET_DOMAIN_TAG_REMINDERS_ENABLED': {
-        state.domainTagging ??= sanitizeDomainTagging(undefined);
-        state.domainTagging.enabled = msg.enabled;
-        emitState();
-        return { ok: true } as T;
-      }
       case 'UNDO':
       case 'REDO': {
         const direction = msg.type === 'UNDO' ? 'undo' : 'redo';
-        const entry = history[direction].pop();
+        const entry = history[direction].at(-1);
         if (!entry) return { ok: false } as T;
+        const preview = cloneState(state);
+        applyHistoryEntry(preview, entry, direction);
+        if (pinnedLayoutChanged(state, preview)) return { ok: false, error: TAB_PINNED_ERROR } as T;
+        history[direction].pop();
         const before = cloneState(state);
         const skipped = applyHistoryEntry(state, entry, direction);
         const effective = direction === 'undo'
@@ -217,6 +213,30 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
+      case 'SET_TABS_MUTED': {
+        let updatedCount = 0;
+        let failedCount = 0;
+        for (const tabId of new Set(msg.tabIds)) {
+          const tab = state.tabs[tabId];
+          if (!tab) { failedCount++; continue; }
+          if (msg.muted ? tab.audible && !tab.muted : tab.muted && tab.mutedByExtension) {
+            tab.muted = msg.muted;
+            tab.mutedByExtension = msg.muted;
+            updatedCount++;
+          }
+        }
+        emitState();
+        return { ok: failedCount === 0, updatedCount, failedCount } as T;
+      }
+
+      case 'SET_TAB_POSITION_PINNED': {
+        const tab = state.tabs[msg.tabId];
+        if (!tab || typeof msg.pinned !== 'boolean') return { ok: false } as T;
+        tab.positionPinned = msg.pinned;
+        emitState();
+        return { ok: true } as T;
+      }
+
       case 'TOGGLE_TAB_COLLAPSE': {
         const tab = state.tabs[msg.tabId];
         if (tab) {
@@ -321,6 +341,7 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         const id = nextTabId++;
         state.tabs[id] = {
           ...src,
+          positionPinned: false,
           tabId: id,
           order: src.order + 0.5,
           active: true,

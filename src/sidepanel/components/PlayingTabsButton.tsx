@@ -1,82 +1,65 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Globe, Volume2, VolumeX } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
 import { sendMessage } from '../../shared/runtime';
+import type { PresenceState } from '../../shared/motion';
 import type { TabNode } from '../../shared/types';
-import { TabPopover } from './TabPopover';
 
 export const PlayingTabsButton: React.FC<{
   tabs?: Record<number, TabNode>;
-  currentWindowId: number | null;
-  windowLabelMap: Map<number, string>;
+  presence: { mounted: boolean; state: PresenceState };
   onShowToast: (message: string) => void;
-}> = ({ tabs, currentWindowId, windowLabelMap, onShowToast }) => {
-  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const playingTabs = useMemo(() => Object.values(tabs ?? {})
-    .filter(tab => tab.audible)
-    .sort((a, b) => Number(b.windowId === currentWindowId) - Number(a.windowId === currentWindowId)
-      || a.windowId - b.windowId || a.order - b.order), [tabs, currentWindowId]);
+}> = ({ tabs, presence, onShowToast }) => {
+  const [pending, setPending] = useState(false);
+  const soundingTabs = Object.values(tabs ?? {}).filter(tab => tab.audible && !tab.muted);
+  // Chrome records which extension muted a tab, keeping restore available
+  // after playback stops or the side panel is reopened.
+  const mutedTabs = Object.values(tabs ?? {}).filter(tab => tab.muted && tab.mutedByExtension);
+  const restoring = soundingTabs.length === 0;
+  const targets = restoring ? mutedTabs : soundingTabs;
+  const visible = targets.length > 0;
+  const lastVisible = useRef({ restoring, count: targets.length });
+  if (visible) lastVisible.current = { restoring, count: targets.length };
+  if (!presence.mounted) return null;
+  // Keep the previous icon/count while it fades out, instead of swapping to
+  // an empty restore button for the last frame of playback.
+  const display = visible ? { restoring, count: targets.length } : lastVisible.current;
 
-  useEffect(() => {
-    if (playingTabs.length === 0) setAnchor(null);
-  }, [playingTabs.length]);
+  const action = restoring ? '恢复声音' : '静音';
+  const title = display.restoring ? `恢复 ${display.count} 个标签页的声音`
+    : `静音 ${display.count} 个正在出声的标签页`;
 
-  const activate = async (tab: TabNode) => {
-    setAnchor(null);
+  const toggleMute = async () => {
+    if (pending || !visible) return;
+    setPending(true);
     try {
-      const result = await sendMessage({ type: 'ACTIVATE_TAB', tabId: tab.tabId });
-      if (!result?.ok) onShowToast('该标签已关闭，请重新选择播放标签');
+      const result = await sendMessage<{ ok: boolean; updatedCount?: number; failedCount?: number }>({
+        type: 'SET_TABS_MUTED', tabIds: targets.map(tab => tab.tabId), muted: !restoring,
+      });
+      if (!result?.ok) {
+        onShowToast(result?.updatedCount
+          ? `已${action} ${result.updatedCount} 个标签页，另有 ${result.failedCount ?? 1} 个未成功，请重试`
+          : `${action}失败，标签页可能已关闭，请重试`);
+      }
     } catch {
-      onShowToast('无法切换播放标签，请重试');
+      onShowToast(`无法${action}，请重试`);
+    } finally {
+      setPending(false);
     }
   };
 
-  if (playingTabs.length === 0) return null;
-  const multiple = playingTabs.length > 1;
-  const title = multiple ? `查看 ${playingTabs.length} 个播放标签`
-    : `切换到播放标签：${playingTabs[0].title || playingTabs[0].url || '新标签页'}`;
-
-  return <>
-    <button
-      className={`icon-btn sp-playing-button ${anchor ? 'is-active' : ''}`}
-      title={title}
-      aria-label={title}
-      aria-haspopup={multiple || anchor ? 'menu' : undefined}
-      aria-expanded={multiple || anchor ? Boolean(anchor) : undefined}
-      onClick={(event) => {
-        if (anchor) setAnchor(null);
-        else if (multiple) setAnchor(event.currentTarget);
-        else void activate(playingTabs[0]);
-      }}
-      onKeyDown={(event) => {
-        if (multiple && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
-          event.preventDefault();
-          setAnchor(event.currentTarget);
-        }
-      }}
-    >
-      <Volume2 size={15} />
-      {multiple && <span className="sp-playing-count" aria-hidden="true">
-        {playingTabs.length > 99 ? '99+' : playingTabs.length}
-      </span>}
-    </button>
-    {anchor && <TabPopover anchor={anchor} role="menu" label="正在播放的标签页"
-      className="sp-playing-menu" onClose={() => setAnchor(null)}>
-      {playingTabs.map(tab => {
-        const label = tab.title || tab.url || '新标签页';
-        const windowLabel = windowLabelMap.get(tab.windowId) || '其他窗口';
-        return <button key={tab.tabId} role="menuitem" className="popover-item sp-playing-item"
-          title={`${label}\n${windowLabel}${tab.muted ? ' · 已静音' : ''}`}
-          onClick={() => void activate(tab)}>
-          {tab.favIconUrl ? <img className="sp-playing-favicon" src={tab.favIconUrl} alt="" />
-            : <Globe size={14} className="sp-playing-favicon" />}
-          <span className="sp-playing-text">
-            <span className="sp-playing-title">{label}</span>
-            <span className="sp-playing-caption">{windowLabel}{tab.muted ? ' · 已静音' : ''}</span>
-          </span>
-          {tab.muted ? <VolumeX size={13} className="sp-playing-status is-muted" />
-            : <Volume2 size={13} className="sp-playing-status" />}
-        </button>;
-      })}
-    </TabPopover>}
-  </>;
+  return <button
+    className={`icon-btn sp-playing-button ${display.restoring ? 'is-active' : ''}`}
+    data-presence={presence.state}
+    title={title}
+    aria-label={title}
+    aria-pressed={display.restoring}
+    aria-hidden={!visible || undefined}
+    disabled={pending || !visible}
+    onClick={() => void toggleMute()}
+  >
+    {display.restoring ? <VolumeX size={15} /> : <Volume2 size={15} />}
+    {display.count > 1 && <span className="sp-playing-count" aria-hidden="true">
+      {display.count > 99 ? '99+' : display.count}
+    </span>}
+  </button>;
 };

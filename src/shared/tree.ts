@@ -68,6 +68,8 @@ export function isDescendant(
 }
 
 export function collectSubtreeIds(tabs: Record<number, TabNode>, rootTabId: number): number[] {
+  const root = tabs[rootTabId];
+  if (!root) return [];
   const result: number[] = [];
   const queue = [rootTabId];
   const seen = new Set<number>();
@@ -77,7 +79,8 @@ export function collectSubtreeIds(tabs: Record<number, TabNode>, rootTabId: numb
     seen.add(id);
     result.push(id);
     for (const node of Object.values(tabs)) {
-      if (node.parentTabId === id && !seen.has(node.tabId)) {
+      if (node.parentTabId === id && node.workspaceId === root.workspaceId &&
+        node.windowId === root.windowId && !seen.has(node.tabId)) {
         queue.push(node.tabId);
       }
     }
@@ -95,7 +98,8 @@ export function removeTabFromTree(
   const removed = tabs[tabId];
   if (!removed) return;
   const children = promoteChildren
-    ? Object.values(tabs).filter(tab => tab.parentTabId === tabId)
+    ? Object.values(tabs).filter(tab => tab.parentTabId === tabId &&
+      tab.workspaceId === removed.workspaceId && tab.windowId === removed.windowId)
       .sort((a, b) => a.order - b.order || a.tabId - b.tabId)
     : [];
 

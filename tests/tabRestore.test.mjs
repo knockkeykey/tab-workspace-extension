@@ -27,14 +27,22 @@ function setup({ saved, tabs = [], groups = [], windows = [{ id: 10, type: 'norm
   let nextGroupId = 200;
   const createdTabs = [];
   const lateEvents = [];
+  const alarms = new Map();
   const chrome = {
-    runtime: inert, sidePanel: inert, alarms: inert, notifications: inert,
+    runtime: inert, sidePanel: inert, alarms: { onAlarm: event('onAlarm'),
+      get: async name => alarms.get(name), create: async (name, info) => alarms.set(name, copy(info)),
+      clear: async name => alarms.delete(name) }, notifications: inert,
     storage: {
       local: { get: async () => copy(storage), set: async values => Object.assign(storage, copy(values)) },
       session: { get: async () => copy(session), set: async values => Object.assign(session, copy(values)) },
     },
-    tabs: { ...inert, ...Object.fromEntries(['Created', 'Updated', 'Removed', 'Activated', 'Moved', 'Attached']
+    tabs: { ...inert, sendMessage: async () => undefined, ...Object.fromEntries(['Created', 'Updated', 'Removed', 'Activated', 'Moved', 'Attached']
       .map(name => [`on${name}`, event(`tab${name}`)])), query: async () => copy(browser.tabs),
+      get: async id => {
+        const tab = browser.tabs.find(tab => tab.id === id);
+        if (!tab) throw new Error('closed');
+        return copy(tab);
+      },
       create: async props => {
         if (browser.failCreateAt === createdTabs.length) throw new Error('creation refused');
         const tab = { id: nextTabId++, windowId: props.windowId, index: browser.tabs.length,
@@ -66,7 +74,7 @@ function setup({ saved, tabs = [], groups = [], windows = [{ id: 10, type: 'norm
   const context = vm.createContext({ chrome, console, URL,
     setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(outputFiles[0].text, context);
-  return { h: context.harness, browser, storage, listeners, createdTabs,
+  return { h: context.harness, browser, storage, listeners, createdTabs, alarms,
     lateEvents: async () => { for (const event of lateEvents.splice(0)) await event(); },
     flush: async () => { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) await fn(); } };
 }
@@ -83,6 +91,28 @@ function fixture() {
 }
 const live = (id, url, index, groupId = 70, windowId = 10) => ({ id, url, index, groupId, windowId });
 const group = { id: 70, title: '分类', color: 'red', windowId: 10 };
+
+test('a same-name browser group with unrelated pages never claims or merges a saved workspace', async () => {
+  const env = setup({ saved: fixture(), groups: [group], tabs: [live(11, 'https://unrelated.test/', 0)] });
+  await env.h.initialize();
+  const original = env.h.state.workspaces.find(ws => ws.id === 'ws');
+  assert.equal(original.chromeGroupId, null);
+  assert.notEqual(env.h.state.tabs[11].workspaceId, 'ws');
+  await env.h.sync();
+  assert.equal(env.h.state.workspaces.length, 2, 'ordinary sync never merges same-name workspaces');
+  assert.equal(original.recoveryTabs.length, 3);
+});
+
+test('same-session sync never resurrects a closed tab as a pending recovery record', async () => {
+  const saved = fixture();
+  const env = setup({ saved, session: { tabspace_layout_session: true },
+    windows: [{ id: 1, type: 'normal' }], groups: [{ ...group, id: 7, windowId: 1 }],
+    tabs: [live(1, saved.tabs[1].url, 0, 7, 1)] });
+  await env.h.initialize();
+  assert.equal(env.h.state.workspaces[0].recoveryTabs, undefined);
+  await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' });
+  assert.equal(env.createdTabs.length, 0);
+});
 const rows = h => copy(h.rows(Object.values(h.state.tabs).filter(tab => tab.workspaceId === h.state.workspaces[0].id), h.state.workspaces[0].dividers,
   h.state.workspaces[0].rootOrder).map(row => row.kind === 'tab' ? row.item.node.tabId : row.divider.id));
 
@@ -115,6 +145,7 @@ for (const sameSession of [true, false]) {
 
     await env.h.sync();
     await env.h.sync(true);
+    for (const tab of env.browser.tabs) tab.active = tab.id === last;
     await env.listeners.tabActivated({ tabId: last, windowId });
     await env.listeners.tabUpdated(last, { title: 'loaded', status: 'complete' },
       { ...env.browser.tabs[1], title: 'loaded', status: 'complete' });
@@ -284,13 +315,15 @@ test('closing one of multiple windows still archives its workspace and divider o
 });
 
 for (const eventTiming of ['before', 'after']) {
-  test(`startup without native session restore reopens saved URLs and categories (${eventTiming})`, async () => {
+  test(`startup and legacy alarms never reopen pages; manual recovery preserves categories (${eventTiming})`, async () => {
     const env = setup({ saved: fixture(), tabs: [], groups: [], eventTiming });
     await env.h.initialize();
     assert.equal(env.h.state.workspaces[0].recoveryTabs.length, 3);
     await env.listeners.onAlarm({ name: 'tabspace_recover_workspaces' });
-    // Alarm dispatch uses the same serialized message queue as the UI.
     await env.h.message({ type: 'GET_STATE' });
+    assert.equal(env.createdTabs.length, 0);
+    assert.equal(env.alarms.has('tabspace_recover_workspaces'), false);
+    await env.h.message({ type: 'RECOVER_WORKSPACE_TABS', workspaceId: 'ws' });
     await env.lateEvents();
     assert.equal(env.browser.tabs.length, 3);
     assert.equal(env.browser.groups.length, 1);
@@ -304,17 +337,19 @@ for (const eventTiming of ['before', 'after']) {
   });
 }
 
-test('native restored ungrouped tabs are reused, and only the missing tab is opened', async () => {
+test('unknown ungrouped tabs with matching URLs stay ungrouped during manual recovery', async () => {
   const env = setup({ saved: fixture(), tabs: [live(11, 'https://a.test/', 0, -1),
     live(12, 'https://b.test/', 1, -1)], groups: [] });
   await env.h.initialize();
-  assert.deepEqual(rows(env.h), [11, 'line', 12]);
-  assert.equal(env.h.state.workspaces[0].recoveryTabs.length, 1);
-  const result = await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' });
-  assert.equal(result.restored, 1);
-  assert.equal(env.browser.tabs.length, 3);
-  assert.equal(env.h.state.tabs[100].parentTabId, 11);
-  assert.ok(env.browser.tabs.every(tab => tab.groupId === env.browser.groups[0].id));
+  assert.equal(env.h.state.tabs[11].workspaceId, null);
+  assert.equal(env.h.state.tabs[12].workspaceId, null);
+  const result = await env.h.message({ type: 'RECOVER_WORKSPACE_TABS', workspaceId: 'ws' });
+  assert.equal(result.restored, 3);
+  assert.equal(env.h.state.tabs[11].workspaceId, null);
+  assert.equal(env.h.state.tabs[12].workspaceId, null);
+  assert.equal(env.browser.tabs.find(tab => tab.id === 11).groupId, -1);
+  assert.equal(env.browser.tabs.find(tab => tab.id === 12).groupId, -1);
+  assert.equal(env.h.state.tabs[101].parentTabId, 100);
 });
 
 for (const sameSession of [false, true]) {
@@ -378,4 +413,143 @@ test('late creation events preserve children whose parent was restored after the
   await env.lateEvents();
   assert.equal(env.h.state.tabs[100].parentTabId, 101);
   assert.deepEqual(rows(env.h), [101, 'line', 102]);
+});
+
+test('native restore placeholder keeps its saved group despite an opener in another workspace', async () => {
+  const saved = fixture();
+  saved.workspaces.push({ ...copy(saved.workspaces[0]), id: 'video', name: 'video',
+    chromeGroupId: 8, dividers: [], rootOrder: [{ kind: 'tab', tabId: 9 }] });
+  saved.tabs[9] = { ...copy(saved.tabs[1]), tabId: 9, workspaceId: 'video', url: 'https://video.test/' };
+  const env = setup({ saved, groups: [group, { ...group, id: 80, title: 'video' }],
+    tabs: [live(19, 'https://video.test/', 0, 80), live(12, 'https://b.test/', 2)] });
+  await env.h.initialize();
+  const placeholder = { ...live(11, '', 1), openerTabId: 19, status: 'loading' };
+  env.browser.tabs.push(placeholder);
+  await env.listeners.tabCreated(placeholder);
+  assert.equal(env.h.state.tabs[11].workspaceId, 'ws');
+  assert.equal(env.browser.tabs.find(tab => tab.id === 11).groupId, 70);
+  await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' });
+  assert.equal(env.createdTabs.length, 0, 'wait for native placeholders instead of reopening their URLs');
+  const loaded = { ...placeholder, url: 'https://a.test/' };
+  env.browser.tabs[env.browser.tabs.findIndex(tab => tab.id === 11)] = loaded;
+  await env.listeners.tabUpdated(11, { url: loaded.url }, loaded);
+  assert.equal(env.h.state.tabs[11].parentTabId, null);
+  assert.equal(env.h.state.tabs[11].manualTag.label, 'tag1');
+  assert.deepEqual(rows(env.h), [11, 'line', 12]);
+  await env.h.message({ type: 'RECOVER_WORKSPACE_TABS' });
+  assert.equal(env.createdTabs.filter(tab => tab.url === loaded.url).length, 0);
+});
+
+test('discarded native tabs keep saved page titles across worker initialization and updates', async () => {
+  const saved = fixture();
+  saved.tabs[1].title = '工作区接口文档';
+  const tab = { ...live(1, 'https://a.test/', 0, 7, 1), discarded: true, title: 'a.test' };
+  const env = setup({ saved, session: { tabspace_layout_session: true },
+    windows: [{ id: 1, type: 'normal' }], groups: [{ ...group, id: 7, windowId: 1 }], tabs: [tab] });
+  await env.h.initialize();
+  assert.equal(env.h.state.tabs[1].title, '工作区接口文档');
+  await env.listeners.tabUpdated(1, { discarded: true }, tab);
+  assert.equal(env.h.state.tabs[1].title, '工作区接口文档');
+  await env.listeners.tabUpdated(1, { discarded: false }, { ...tab, discarded: false, title: '最新文档标题' });
+  assert.equal(env.h.state.tabs[1].title, '最新文档标题');
+  const navigated = { ...tab, url: 'https://other.test/', title: '其他页面' };
+  await env.listeners.tabUpdated(1, { url: navigated.url }, navigated);
+  assert.equal(env.h.state.tabs[1].title, '其他页面');
+});
+
+test('snapshot is taken before startup reconciliation, and periodic alarm is recreated after worker restart', async () => {
+  const saved = fixture(), env = setup({ saved, tabs: [], groups: [] });
+  await env.h.initialize();
+  assert.equal(env.alarms.get('tabspace_snapshot').periodInMinutes, 15);
+  const list = await env.h.message({ type: 'LIST_SNAPSHOTS' });
+  assert.equal(list.snapshots.length, 1);
+  const { snapshot } = await env.h.message({ type: 'GET_SNAPSHOT', snapshotId: list.snapshots[0].id });
+  assert.deepEqual(copy(snapshot.data.workspaces[0].rootOrder), copy(saved.workspaces[0].rootOrder));
+  assert.equal(snapshot.data.tabs[1].title, saved.tabs[1].title);
+  await env.h.message({ type: 'CONFIGURE_SNAPSHOTS', intervalMinutes: 30 });
+  assert.equal(env.alarms.get('tabspace_snapshot').periodInMinutes, 30);
+  await env.h.message({ type: 'CONFIGURE_SNAPSHOTS', intervalMinutes: 0 });
+  assert.equal(env.alarms.has('tabspace_snapshot'), false);
+  const count = (await env.h.message({ type: 'LIST_SNAPSHOTS' })).snapshots.length;
+  await env.listeners.onAlarm({ name: 'tabspace_snapshot' });
+  await env.h.message({ type: 'GET_STATE' });
+  assert.equal((await env.h.message({ type: 'LIST_SNAPSHOTS' })).snapshots.length, count);
+});
+
+for (const eventTiming of ['before', 'after']) {
+  test(`restoring a selected snapshot workspace creates a separate copy and preserves its tree (${eventTiming})`, async () => {
+    const saved = fixture();
+    const env = setup({ saved, tabs: Object.values(saved.tabs).map(tab => live(tab.tabId, tab.url, tab.order, 7, 1)),
+      windows: [{ id: 1, type: 'normal' }], groups: [{ ...group, id: 7, windowId: 1 }], eventTiming });
+    await env.h.initialize();
+    const point = await env.h.message({ type: 'CREATE_SNAPSHOT' });
+    const original = copy(env.h.state.workspaces[0]);
+    const result = await env.h.message({ type: 'RESTORE_SNAPSHOT', snapshotId: point.snapshot.id, workspaceIds: ['ws'] });
+    assert.equal(result.ok, true);
+    await env.lateEvents();
+    assert.deepEqual(copy(env.h.state.workspaces.find(ws => ws.id === 'ws')), original);
+    assert.equal(env.h.state.tabs[1].workspaceId, 'ws');
+    assert.equal(env.browser.tabs.find(tab => tab.id === 1).groupId, 7);
+    const ws = env.h.state.workspaces.find(ws => ws.id === result.workspaceIds[0]);
+    assert.match(ws.name, /恢复副本/);
+    assert.deepEqual(copy(ws.rootOrder), [{ kind: 'tab', tabId: 100 }, { kind: 'divider', id: 'line' }, { kind: 'tab', tabId: 102 }]);
+    assert.equal(env.h.state.tabs[101].parentTabId, 100);
+    assert.equal(env.h.state.tabs[102].manualTag.label, 'tag2');
+    assert.ok(env.browser.tabs.filter(tab => tab.id >= 100).every(tab => tab.groupId === ws.chromeGroupId));
+    const second = await env.h.message({ type: 'RESTORE_SNAPSHOT', snapshotId: point.snapshot.id, workspaceIds: ['ws'] });
+    assert.equal(second.ok, true);
+    assert.notEqual(ws.name, env.h.state.workspaces.find(w => w.id === second.workspaceIds[0]).name);
+  });
+}
+
+test('partial snapshot restore can continue without reopening successful tabs or modifying its source', async () => {
+  const saved = fixture(), env = setup({ saved, tabs: [], groups: [] });
+  await env.h.initialize();
+  const point = await env.h.message({ type: 'CREATE_SNAPSHOT' });
+  const before = copy((await env.h.message({ type: 'GET_SNAPSHOT', snapshotId: point.snapshot.id })).snapshot);
+  env.browser.failCreateAt = 1;
+  const result = await env.h.message({ type: 'RESTORE_SNAPSHOT', snapshotId: point.snapshot.id, workspaceIds: ['ws'] });
+  assert.equal(result.ok, false);
+  assert.equal(result.workspaceIds.length, 1);
+  assert.equal(env.createdTabs.length, 1);
+  env.browser.failCreateAt = undefined;
+  const retry = await env.h.message({ type: 'RECOVER_WORKSPACE_TABS', workspaceId: result.workspaceIds[0] });
+  assert.equal(retry.ok, true);
+  assert.equal(env.createdTabs.length, 3);
+  assert.deepEqual(copy((await env.h.message({ type: 'GET_SNAPSHOT', snapshotId: point.snapshot.id })).snapshot), before);
+  assert.equal(env.h.state.workspaces.find(ws => ws.id === 'ws').recoveryTabs.length, 3);
+});
+
+test('an important operation is stopped before mutation if its safety snapshot cannot be saved', async () => {
+  const saved = fixture(), env = setup({ saved, tabs: [], groups: [] });
+  await env.h.initialize();
+  // A very large widget exceeds the snapshot space budget; no history is deleted.
+  env.h.state.widgets.push({ id: 'large', type: 'quickLinks', links: [], name: 'x'.repeat(1100000) });
+  const before = copy(env.storage.tabspace_snapshots_v1);
+  await assert.rejects(env.h.message({ type: 'DELETE_WORKSPACE', workspaceId: 'ws', closeTabs: true }), /空间不足/);
+  assert.ok(env.h.state.workspaces.some(ws => ws.id === 'ws'));
+  assert.deepEqual(copy(env.storage.tabspace_snapshots_v1), before);
+});
+
+test('snapshot selection can include ungrouped tabs and reset widget timers without changing live settings', async () => {
+  const saved = fixture();
+  saved.tabs[4] = { ...copy(saved.tabs[1]), tabId: 4, workspaceId: null, url: 'https://ungrouped.test/' };
+  saved.workspaces[0].todos = [{ id: 'todo-source', title: '验收', completed: false, createdAt: 1 }];
+  saved.widgets = [{ id: 'quick', type: 'quickLinks', name: '入口', color: 'blue', config: { visibleRows: 2, showLabels: true },
+    links: [{ id: 'q1', title: '文档', url: 'https://doc.test/', createdAt: 1 }], createdAt: 1, updatedAt: 1 }];
+  const env = setup({ saved, tabs: [live(4, saved.tabs[4].url, 0, -1, 1)], windows: [{ id: 1, type: 'normal' }] });
+  await env.h.initialize();
+  const point = await env.h.message({ type: 'CREATE_SNAPSHOT' });
+  env.h.state.settings.deepseekApiKey = 'current-key';
+  const result = await env.h.message({ type: 'RESTORE_SNAPSHOT', snapshotId: point.snapshot.id,
+    workspaceIds: ['ws'], includeUngrouped: true, includeExtras: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.workspaceIds.length, 2);
+  assert.equal(env.h.state.tabs[4].workspaceId, null);
+  assert.equal(env.h.state.widgets.length, 2);
+  assert.notEqual(env.h.state.widgets[0].id, env.h.state.widgets[1].id);
+  assert.equal(env.h.state.settings.deepseekApiKey, 'current-key');
+  const copyWs = env.h.state.workspaces.find(w => w.id === result.workspaceIds[0]);
+  assert.equal(copyWs.todos[0].title, '验收');
+  assert.notEqual(copyWs.todos[0].id, 'todo-source');
 });

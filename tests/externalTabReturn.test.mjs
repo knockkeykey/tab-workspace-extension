@@ -43,7 +43,8 @@ function setup({ cold = false, tabs, session = {} } = {}) {
     },
     tabs: {
       sendMessage: async () => ({}),
-      query: async () => [...live.values()].map(copy),
+      query: async (query = {}) => [...live.values()]
+        .filter(tab => query.windowId === undefined || tab.windowId === query.windowId).map(copy),
       ...Object.fromEntries(['onCreated', 'onUpdated', 'onRemoved', 'onActivated', 'onMoved', 'onAttached', 'onDetached']
         .map(name => [name, event(name)])),
       get: async id => { if (!live.has(id)) throw new Error('closed'); return { ...live.get(id) }; },
@@ -261,6 +262,22 @@ test('worker wake keeps saved MRU order and rebuilds only windows missing valid 
   await s.h.message({ type: 'GET_STATE' });
   assert.deepEqual(s.recent(), [2, 1]);
   assert.deepEqual(s.recent(2), [21]);
+});
+
+test('native close wakes a suspended worker without promoting its temporary neighbor', async () => {
+  const tabs = reloadTabs().filter(tab => tab.id !== 3);
+  // Tab 3 was current when the worker slept; Chrome picked 2 after closing it.
+  tabs.find(tab => tab.id === 2).active = true;
+  tabs.find(tab => tab.id === 2).lastAccessed = 1000;
+  const s = setup({ cold: true, tabs, session: {
+    tabspace_close_focus_v1: { mru: { 1: [3, 1, 2], 2: [20, 21] }, active: { 1: 3, 2: 20 } },
+  } });
+  await s.listeners.onActivated({ tabId: 2, windowId: 1 });
+  await s.listeners.onRemoved(3, { windowId: 1, isWindowClosing: false });
+  assert.equal(s.live.get(1).active, true);
+  assert.equal(s.live.get(20).active, true);
+  assert.equal(s.saved.tabspace_close_focus_v1.active[1], 1);
+  assert.deepEqual([...s.saved.tabspace_close_focus_v1.mru[1]], [1, 2]);
 });
 
 test('reload recovery excludes unknown activation times and caps the recent menu', async () => {
