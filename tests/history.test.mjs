@@ -452,6 +452,12 @@ test('new workspace + moving subtree is one step', async () => {
   const result = await h.message({ type: 'CREATE_WORKSPACE_WITH_TAB', tabId: 1, windowId: 1 });
   assert.equal(result.ok, true);
   assert.equal(h.history.undo.length, 1);
+  assert.equal(h.state.workspaces.at(-1).id, result.workspace.id);
+  assert.deepEqual(plain(h.state.panelOrder), [
+    { kind: 'workspace', id: 'ws' }, { kind: 'workspace', id: 'other' },
+    { kind: 'ungrouped', id: 'ungrouped' }, { kind: 'workspace', id: result.workspace.id },
+  ]);
+  assert.equal(h.state.tabs[2].workspaceId, result.workspace.id);
   await h.message({ type: 'UNDO' });
   assert.equal(h.state.workspaces.length, 2);
   assert.equal(h.state.tabs[1].workspaceId, 'ws');
@@ -555,4 +561,76 @@ test('smart organize multiple groups is a single reversible step', async () => {
   await h.message({ type: 'UNDO' });
   assert.deepEqual(plain(h.state.workspaces.map((ws) => ws.id)), before.workspaces.map((ws) => ws.id));
   assert.equal(Object.values(h.state.tabs).every((tab) => tab.workspaceId === null), true);
+});
+
+
+for (const position of ['before', 'after']) {
+  test(`ungrouped card order persists and supports undo/redo (${position})`, async () => {
+    const { h } = setup();
+    const ungrouped = { kind: 'ungrouped', id: 'ungrouped' };
+    // A migrated layout starts with the ungrouped slot at the bottom.
+    await h.message({ type: 'UPDATE_WORKSPACE', workspaceId: 'ws', patch: { name: 'Before' } });
+    const before = plain(h.state.panelOrder);
+    assert.equal((await h.message({ type: 'REORDER_PANEL_ITEM', item: ungrouped,
+      target: { kind: 'workspace', id: 'ws' }, position })).ok, true);
+    const expected = position === 'before'
+      ? [ungrouped, { kind: 'workspace', id: 'ws' }, { kind: 'workspace', id: 'other' }]
+      : [{ kind: 'workspace', id: 'ws' }, ungrouped, { kind: 'workspace', id: 'other' }];
+    assert.deepEqual(plain(h.state.panelOrder), expected);
+    h.restart();
+    await h.message({ type: 'GET_STATE' });
+    assert.deepEqual(plain(h.state.panelOrder), expected, 'saved position survives background restart');
+    await h.message({ type: 'UNDO' });
+    assert.deepEqual(plain(h.state.panelOrder), before);
+    await h.message({ type: 'REDO' });
+    assert.deepEqual(plain(h.state.panelOrder), expected);
+    const result = await h.message({ type: 'CREATE_WORKSPACE', name: 'Last', windowId: 1 });
+    assert.deepEqual(plain(h.state.panelOrder), [...expected, { kind: 'workspace', id: result.workspace.id }]);
+  });
+}
+
+test('workspace and widget can be placed after ungrouped without changing tab ownership', async () => {
+  const { h } = setup();
+  const widget = await h.message({ type: 'CREATE_WIDGET', widgetType: 'quickLinks' });
+  const ungrouped = { kind: 'ungrouped', id: 'ungrouped' };
+  for (const item of [{ kind: 'workspace', id: 'ws' }, { kind: 'widget', id: widget.widget.id }]) {
+    assert.equal((await h.message({ type: 'REORDER_PANEL_ITEM', item, target: ungrouped, position: 'after' })).ok, true);
+    const order = plain(h.state.panelOrder);
+    assert.deepEqual(order[order.findIndex(ref => ref.kind === 'ungrouped') + 1], item);
+  }
+  assert.equal(h.state.tabs[1].workspaceId, 'ws');
+  assert.equal(h.state.tabs[3].workspaceId, null);
+});
+
+test('workspace image references survive archive, restore, snapshots and deleting/undoing a workspace', async () => {
+  const { h } = setup();
+  const images = [{ id: 'img_original', name: '原图.png', type: 'image/png', size: 123, createdAt: 1 }];
+  h.state.workspaces[0].stashedImages = images;
+  await h.message({ type: 'ARCHIVE_WORKSPACE', workspaceId: 'ws' });
+  const archive = h.state.archives[0];
+  assert.deepEqual(plain(archive.stashedImages), images);
+  assert.equal((await h.message({ type: 'RESTORE_ARCHIVE', archiveId: archive.id, deleteAfter: true })).ok, true);
+  const restored = h.state.workspaces.find(workspace => workspace.name === '工作');
+  assert.deepEqual(plain(restored.stashedImages), images);
+  const captured = await h.message({ type: 'CREATE_SNAPSHOT' });
+  assert.equal(captured.ok, true);
+  const list = await h.message({ type: 'LIST_SNAPSHOTS' });
+  const selected = list.snapshots[0];
+  assert.equal((await h.message({ type: 'RESTORE_SNAPSHOT', snapshotId: selected.id, workspaceIds: [restored.id], windowId: 1 })).ok, true);
+  assert.deepEqual(plain(h.state.workspaces.find(workspace => workspace.name.includes('恢复副本')).stashedImages), images);
+  await h.message({ type: 'DELETE_WORKSPACE', workspaceId: restored.id });
+  assert.equal(h.state.workspaces.some(workspace => workspace.id === restored.id), false);
+  await h.message({ type: 'UNDO' });
+  assert.deepEqual(plain(h.state.workspaces.find(workspace => workspace.id === restored.id).stashedImages), images);
+});
+
+test('closing one of multiple windows archives an image-only workspace', async () => {
+  const { h, event, wins } = setup();
+  const images = [{ id: 'img_only', name: '截图.png', type: 'image/png', size: 321, createdAt: 1 }];
+  h.state.tabs = {};
+  h.state.workspaces[0].stashedImages = images;
+  wins.delete(1);
+  await event('windows.onRemoved', 1);
+  assert.equal(h.state.workspaces.some(workspace => workspace.id === 'ws'), false);
+  assert.deepEqual(plain(h.state.archives.find(archive => archive.name === '工作').stashedImages), images);
 });

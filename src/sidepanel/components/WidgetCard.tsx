@@ -15,6 +15,9 @@ export function parsePanelItem(raw: string): PanelItemRef | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<PanelItemRef>;
+    if (parsed.kind === 'ungrouped' && parsed.id === 'ungrouped') {
+      return { kind: 'ungrouped', id: 'ungrouped' };
+    }
     if ((parsed.kind === 'workspace' || parsed.kind === 'widget') && typeof parsed.id === 'string') {
       return { kind: parsed.kind, id: parsed.id };
     }

@@ -43,3 +43,25 @@ test('a failed save does not block the next valid state from being written', asy
   await context.storage.saveAppState(state);
   assert.equal(count, 2);
 });
+
+
+test('old panel layouts keep ungrouped last; empty ungrouped retains a saved middle position', async () => {
+  const saved = { workspaces: [{ id: 'a' }, { id: 'b' }], widgets: [], tabs: {},
+    panelOrder: [{ kind: 'workspace', id: 'a' }, { kind: 'workspace', id: 'b' }] };
+  const context = vm.createContext({ URL, chrome: { storage: { local: {
+    get: async () => ({ tabspace_state_v1: saved }),
+    set: async value => Object.assign(saved, value.tabspace_state_v1),
+  } } } });
+  vm.runInContext(outputFiles[0].text, context);
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const migrated = await context.storage.loadAppState();
+  const ungrouped = { kind: 'ungrouped', id: 'ungrouped' };
+  assert.deepEqual(copy(migrated.panelOrder), [...saved.panelOrder, ungrouped]);
+  migrated.panelOrder = [saved.panelOrder[0], ungrouped, saved.panelOrder[1], ungrouped,
+    { kind: 'workspace', id: 'deleted' }, { kind: 'ungrouped', id: 'invalid' }];
+  await context.storage.saveAppState(migrated);
+  const reloaded = await context.storage.loadAppState();
+  assert.deepEqual(copy(reloaded.panelOrder), [
+    { kind: 'workspace', id: 'a' }, ungrouped, { kind: 'workspace', id: 'b' },
+  ]);
+});

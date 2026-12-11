@@ -65,8 +65,10 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
       ungroup: async id => {
         calls.push({ ungroup: id });
         // Chrome's create snapshot can precede its inherited group update.
-        if (inheritedGroup) await onUpdated(id, { groupId: 7 }, { ...created, groupId: 7 });
-        await onUpdated(id, { groupId: -1 }, { ...created, groupId: -1 });
+        const inherited = { ...created, groupId: 7 };
+        created = { ...created, groupId: -1 };
+        if (inheritedGroup) await onUpdated(id, { groupId: 7 }, inherited);
+        await onUpdated(id, { groupId: -1 }, { ...created });
       } },
     tabGroups: { ...api, onCreated: event, onUpdated: event, onRemoved: event, onMoved: event },
   };
@@ -86,6 +88,7 @@ function setup({ workspaceId = 'ws', nested = false, eventTiming = 'before', fai
   return { h, calls, lateEvent: () => onCreated(created),
     created: tab => { created = { ...tab }; return onCreated({ ...tab }); },
     setLiveTab: tab => { created = { ...tab }; },
+    liveTab: () => ({ ...created }),
     updated: (tab, change = { status: 'loading' }) => { created = { ...tab }; return onUpdated(tab.id, change, { ...tab }); },
     navigationTarget: details => onNavigationTarget(details),
     moved: (tabId, toIndex) => onMoved(tabId, { toIndex }),
@@ -319,6 +322,21 @@ for (const eventTiming of ['before', 'after']) {
     finishGrouping();
     await inheritedUpdate();
     assert.equal(h.state.tabs[10].workspaceId, 'ws', 'later manual browser grouping still takes effect');
+  });
+}
+
+for (const eventTiming of ['before', 'after']) {
+  test(`explicit ungrouped creation stays ungrouped when native membership arrives late (${eventTiming})`, async () => {
+    const env = setup({ eventTiming });
+    const result = await env.h.message({ type: 'CREATE_WORKSPACE_TAB', workspaceId: null, windowId: 1 });
+    if (eventTiming === 'after') await env.lateEvent();
+    await env.updated({ id: result.tabId, windowId: 1, index: 7, groupId: 7,
+      url: 'chrome://newtab/', active: true }, { groupId: 7 });
+    assert.equal(env.h.state.tabs[result.tabId].workspaceId, null);
+    assert.equal(env.h.state.tabs[result.tabId].parentTabId, null);
+    assert.equal(env.liveTab().groupId, -1);
+    assert.ok(env.calls.filter(call => call.ungroup === result.tabId).length >= 2,
+      'late native inheritance must be removed in Chrome as well as the sidebar');
   });
 }
 

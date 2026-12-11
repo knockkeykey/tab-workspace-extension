@@ -43,12 +43,13 @@ import {
   WIDGET_CATALOG,
 } from '../shared/widgets';
 import { playSedentaryChime, SedentaryWidget } from './components/SedentaryWidget';
-import { QuickDropDock } from './components/QuickDropDock';
+import { QuickDropDock, type QuickDropTarget } from './components/QuickDropDock';
 import { PlayingTabsButton } from './components/PlayingTabsButton';
 import { RecentTabsButton } from './components/RecentTabsButton';
 import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
+import { PANEL_ITEM_MIME, parsePanelItem, serializePanelItem } from './components/WidgetCard';
 import './sidepanel.css';
 
 function toChineseNumeral(n: number): string {
@@ -471,6 +472,24 @@ export const App: React.FC<SidePanelAppProps> = ({
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
 
+  const scopedUngroupedTabs = useMemo(() => {
+    if (isSearching) {
+      const matched = ungroupedTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
+      if (currentWindowId !== null && isMultiWindow) {
+        return [...matched].sort((a, b) => {
+          const aRank = a.windowId === currentWindowId ? 0 : 1;
+          const bRank = b.windowId === currentWindowId ? 0 : 1;
+          return aRank - bRank;
+        });
+      }
+      return matched;
+    }
+    if (viewedWindowId !== null) {
+      return ungroupedTabs.filter((t) => t.windowId === viewedWindowId);
+    }
+    return ungroupedTabs;
+  }, [ungroupedTabs, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
+
   type RenderPanelItem =
     | {
         kind: 'workspace';
@@ -482,7 +501,8 @@ export const App: React.FC<SidePanelAppProps> = ({
     | {
         kind: 'widget';
         widget: PanelWidget;
-      };
+      }
+    | { kind: 'ungrouped' };
 
   const panelItems = useMemo<RenderPanelItem[]>(() => {
     if (!state) return [];
@@ -524,6 +544,8 @@ export const App: React.FC<SidePanelAppProps> = ({
             });
           }
         }
+      } else if (ref.kind === 'ungrouped') {
+        if (scopedUngroupedTabs.length > 0) result.push({ kind: 'ungrouped' });
       } else {
         const widget = widgetById.get(ref.id);
         if (!widget) continue;
@@ -553,33 +575,15 @@ export const App: React.FC<SidePanelAppProps> = ({
     if (isSearching && currentWindowId !== null && isMultiWindow) {
       result.sort((a, b) => {
         const aRank =
-          a.kind === 'widget' ? 0 : a.ws.windowId === currentWindowId ? 0 : 1;
+          a.kind !== 'workspace' ? 0 : a.ws.windowId === currentWindowId ? 0 : 1;
         const bRank =
-          b.kind === 'widget' ? 0 : b.ws.windowId === currentWindowId ? 0 : 1;
+          b.kind !== 'workspace' ? 0 : b.ws.windowId === currentWindowId ? 0 : 1;
         return aRank - bRank;
       });
     }
 
     return result;
-  }, [state, tabsByWorkspace, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
-
-  const scopedUngroupedTabs = useMemo(() => {
-    if (isSearching) {
-      const matched = ungroupedTabs.filter((t) => matchesTabQuery(t, normalizedQuery));
-      if (currentWindowId !== null && isMultiWindow) {
-        return [...matched].sort((a, b) => {
-          const aRank = a.windowId === currentWindowId ? 0 : 1;
-          const bRank = b.windowId === currentWindowId ? 0 : 1;
-          return aRank - bRank;
-        });
-      }
-      return matched;
-    }
-    if (viewedWindowId !== null) {
-      return ungroupedTabs.filter((t) => t.windowId === viewedWindowId);
-    }
-    return ungroupedTabs;
-  }, [ungroupedTabs, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
+  }, [state, tabsByWorkspace, scopedUngroupedTabs.length, isSearching, normalizedQuery, viewedWindowId, currentWindowId, isMultiWindow]);
 
   const visibleWorkspaces = useMemo(() => {
     const allWs = state?.workspaces ?? [];
@@ -587,12 +591,17 @@ export const App: React.FC<SidePanelAppProps> = ({
     return allWs.filter((ws) => ws.windowId === null || ws.windowId === viewedWindowId);
   }, [state?.workspaces, viewedWindowId]);
 
-  const quickDropWorkspaces = useMemo(() => {
-    const allWs = state?.workspaces ?? [];
+  const quickDropTargets = useMemo(() => {
+    if (!state) return [];
     const targetWinId = viewedWindowId ?? currentWindowId;
-    if (targetWinId === null) return allWs;
-    return allWs.filter((ws) => ws.windowId === null || ws.windowId === targetWinId);
-  }, [state?.workspaces, viewedWindowId, currentWindowId]);
+    const wsById = new Map(state.workspaces.map(ws => [ws.id, ws]));
+    return normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets ?? []).flatMap<QuickDropTarget>(ref => {
+      if (ref.kind === 'ungrouped') return [{ kind: 'ungrouped' as const }];
+      const ws = ref.kind === 'workspace' ? wsById.get(ref.id) : undefined;
+      if (!ws || (targetWinId !== null && ws.windowId !== null && ws.windowId !== targetWinId)) return [];
+      return [{ kind: 'workspace' as const, workspace: ws }];
+    });
+  }, [state, viewedWindowId, currentWindowId]);
 
   const currentUngroupedKey = viewedWindowId !== null ? String(viewedWindowId) : 'default';
 
@@ -607,11 +616,11 @@ export const App: React.FC<SidePanelAppProps> = ({
 
   const panelFlipSignature = useMemo(() => {
     const ids = panelItems.map((entry) =>
-      entry.kind === 'widget' ? `widget:${entry.widget.id}` : `ws:${entry.ws.id}`
+      entry.kind === 'ungrouped' ? `ungrouped:${currentUngroupedKey}` :
+        entry.kind === 'widget' ? `widget:${entry.widget.id}` : `ws:${entry.ws.id}`
     );
-    if (scopedUngroupedTabs.length > 0) ids.push(`ungrouped:${currentUngroupedKey}`);
     return ids.join('|');
-  }, [panelItems, scopedUngroupedTabs.length, currentUngroupedKey]);
+  }, [panelItems, currentUngroupedKey]);
 
   useFlipList(contentRef, panelFlipSignature, {
     enabled: motionEnabled,
@@ -1005,19 +1014,50 @@ export const App: React.FC<SidePanelAppProps> = ({
     if (tabs.length === 0) return null;
     const collapsed = isUngroupedCollapsed(winKey);
     const tree = buildTabTree(tabs);
+    const itemRef: PanelItemRef = { kind: 'ungrouped', id: 'ungrouped' };
+    const isDraggingSelf = isSamePanelItem(draggedPanelItem, itemRef);
+    const dropPosition = panelDropTarget && isSamePanelItem(panelDropTarget.item, itemRef)
+      ? panelDropTarget.position : null;
 
     return (
       <section
         key={`ungrouped-${winKey}`}
         id={winKey === currentUngroupedKey ? 'ungrouped-card' : `ungrouped-card-${winKey}`}
         data-flip-key={`ungrouped:${winKey}`}
-        className="ungrouped-card"
+        className={[
+          'ungrouped-card',
+          isDraggingSelf ? 'is-dragging-ws' : '',
+          dropPosition === 'before' ? 'ws-drop-before' : '',
+          dropPosition === 'after' ? 'ws-drop-after' : '',
+        ].filter(Boolean).join(' ')}
         data-ws-color="blue"
         onDragOver={(e) => {
+          if (draggedPanelItem) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (!isDraggingSelf) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              setPanelDropTarget({ item: itemRef, position });
+            }
+            return;
+          }
           if (draggedTabId !== null) e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node)) return;
+          setPanelDropTarget(prev => prev && isSamePanelItem(prev.item, itemRef) ? null : prev);
         }}
         onDrop={(e) => {
           e.preventDefault();
+          const source = parsePanelItem(e.dataTransfer.getData(PANEL_ITEM_MIME)) ?? draggedPanelItem;
+          if (source) {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const position = dropPosition ?? (e.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
+            void handleDropPanelItem(source, itemRef, position);
+            return;
+          }
           const raw = e.dataTransfer.getData('text/plain');
           const sourceId = Number(raw) || draggedTabId;
           if (sourceId) {
@@ -1032,7 +1072,27 @@ export const App: React.FC<SidePanelAppProps> = ({
           clearTabDrag();
         }}
       >
-        <div className="ungrouped-header">
+        <div
+          className={`ungrouped-header ${!isSearching ? 'is-draggable' : ''}`}
+          draggable={!isSearching}
+          title={!isSearching ? '拖动标题调整未分组位置' : undefined}
+          onDragStart={(e) => {
+            const target = e.target as HTMLElement;
+            if (isSearching || target.closest('.ungrouped-actions')) {
+              e.preventDefault();
+              return;
+            }
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData(PANEL_ITEM_MIME, serializePanelItem(itemRef));
+            setDraggedPanelItem(itemRef);
+            setPanelDropTarget(null);
+          }}
+          onDragEnd={() => {
+            setDraggedPanelItem(null);
+            setPanelDropTarget(null);
+          }}
+        >
           <button
             className="ungrouped-title"
             onClick={() => toggleUngroupedCollapsedFor(winKey)}
@@ -1314,19 +1374,18 @@ export const App: React.FC<SidePanelAppProps> = ({
         )}
 
         {panelItems.map((entry) => {
-          if (entry.kind === 'widget') {
-            return renderWidgetItem(entry.widget);
+          if (entry.kind === 'ungrouped') {
+            return renderUngroupedSection(
+              scopedUngroupedTabs,
+              isSearching ? ungroupedTabs.length : scopedUngroupedTabs.length,
+              effectiveActionWindowId,
+              currentUngroupedKey,
+              isSearching && isMultiWindow
+            );
           }
+          if (entry.kind === 'widget') return renderWidgetItem(entry.widget);
           return renderWorkspaceItem(entry, isSearching && isMultiWindow);
         })}
-
-        {renderUngroupedSection(
-          scopedUngroupedTabs,
-          isSearching ? ungroupedTabs.length : scopedUngroupedTabs.length,
-          effectiveActionWindowId,
-          currentUngroupedKey,
-          isSearching && isMultiWindow
-        )}
         </main>
 
         <QuickDropDock
@@ -1334,7 +1393,7 @@ export const App: React.FC<SidePanelAppProps> = ({
             quickDropVisible ? draggedTab :
               demoMode && demoQuickDropTabId ? state?.tabs[demoQuickDropTabId] ?? null : null
           }
-          workspaces={quickDropWorkspaces}
+          targets={quickDropTargets}
           tabCountsByWorkspace={tabCountsByWorkspace}
           onDropToWorkspace={handleQuickDropToWorkspace}
           onDropToUngrouped={handleQuickDropToUngrouped}

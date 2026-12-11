@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { positionLockedTabIds, TAB_PINNED_ERROR } from '../../shared/tabProtection';
+import { usePresence } from '../../shared/motion';
 import { sendMessage } from '../../shared/runtime';
 import { TabFavicon } from '../../shared/TabFavicon';
 import { getEffectiveTag } from '../../shared/tagEngine';
@@ -30,6 +31,42 @@ import '../../shared/domainTagging.css';
 const DEFAULT_INDENT_STEP = 16;
 const MAX_TREE_INDENT = 48;
 const TREE_TOGGLE_CENTER = 13.5;
+
+const TabAudioWaveBg: React.FC<{ active: boolean }> = ({ active }) => {
+  const presence = usePresence(active, 360);
+  if (!presence.mounted) return null;
+
+  return (
+    <span className="tab-audio-wave-bg" data-presence={presence.state} aria-hidden="true">
+      <span className="tab-audio-wave-track">
+        <span className="tab-audio-wave-layer tab-audio-wave-layer-1">
+          <svg
+            className="tab-audio-wave-svg"
+            viewBox="0 0 400 32"
+            preserveAspectRatio="none"
+          >
+            <path
+              className="tab-audio-wave-fill"
+              d="M0 26 C38 26 62 15 100 15 C138 15 162 26 200 26 C238 26 262 15 300 15 C338 15 362 26 400 26 L400 32 L0 32 Z"
+            />
+          </svg>
+        </span>
+        <span className="tab-audio-wave-layer tab-audio-wave-layer-2">
+          <svg
+            className="tab-audio-wave-svg"
+            viewBox="0 0 400 32"
+            preserveAspectRatio="none"
+          >
+            <path
+              className="tab-audio-wave-fill"
+              d="M0 17 C36 17 64 27 100 27 C136 27 164 17 200 17 C236 17 264 27 300 27 C336 27 364 17 400 17 L400 32 L0 32 Z"
+            />
+          </svg>
+        </span>
+      </span>
+    </span>
+  );
+};
 
 type OriginGroup = {
   sourceId: number;
@@ -166,7 +203,16 @@ export const TabTree: React.FC<TabTreeProps> = ({
         entry.targetYs.push(targetY);
       }
       const rawGroups = [...grouped.entries()].map(([sourceId, entry]) => {
-        const allYs = [entry.sourceY, ...entry.targetYs];
+        const endpoints = [
+          { tabId: sourceId, y: entry.sourceY },
+          ...entry.targetIds.map((tabId, idx) => ({ tabId, y: entry.targetYs[idx] })),
+        ];
+        let minEndpoint = endpoints[0];
+        let maxEndpoint = endpoints[0];
+        for (const ep of endpoints) {
+          if (ep.y < minEndpoint.y) minEndpoint = ep;
+          if (ep.y > maxEndpoint.y) maxEndpoint = ep;
+        }
         return {
           sourceId,
           targetIds: entry.targetIds,
@@ -174,22 +220,29 @@ export const TabTree: React.FC<TabTreeProps> = ({
           onRail: entry.onRail,
           sourceY: entry.sourceY,
           targetYs: entry.targetYs,
-          minY: Math.min(...allYs),
-          maxY: Math.max(...allYs),
+          minY: minEndpoint.y,
+          maxY: maxEndpoint.y,
+          minTabId: minEndpoint.tabId,
+          maxTabId: maxEndpoint.tabId,
         };
       });
-      // Co-align on the parent tree guide by default; only nudge overlapping sibling ranges on the same rail.
-      const lanesByRail = new Map<number, number[]>();
+      // Co-align on the parent tree guide by default; share the same rail for chained
+      // origin links that meet end-to-end on the same tab, and only nudge truly overlapping ranges.
+      const lanesByRail = new Map<number, Array<{ endY: number; endTabId: number }>>();
       const groups: OriginGroup[] = rawGroups
-        .sort((a, b) => a.baseX - b.baseX || a.minY - b.minY)
-        .map(({ baseX, ...rest }) => {
+        .sort((a, b) => a.baseX - b.baseX || a.minY - b.minY || a.maxY - b.maxY)
+        .map(({ baseX, minTabId, maxTabId, ...rest }) => {
           const lanes = lanesByRail.get(baseX) ?? [];
-          let lane = lanes.findIndex((endY) => rest.minY > endY + 4);
+          let lane = lanes.findIndex(
+            ({ endY, endTabId }) =>
+              rest.minY > endY + 4 ||
+              (endTabId === minTabId && Math.abs(rest.minY - endY) <= 1)
+          );
           if (lane === -1) {
             lane = lanes.length;
-            lanes.push(rest.maxY);
+            lanes.push({ endY: rest.maxY, endTabId: maxTabId });
           } else {
-            lanes[lane] = rest.maxY;
+            lanes[lane] = { endY: rest.maxY, endTabId: maxTabId };
           }
           lanesByRail.set(baseX, lanes);
           const x = lane === 0 ? baseX : baseX - lane * 4.5;
@@ -720,34 +773,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
           }}
           onClick={() => sendMessage({ type: 'ACTIVATE_TAB', tabId: node.tabId })}
         >
-          {isSounding && (
-            <span className="tab-audio-wave-bg" aria-hidden="true">
-              <span className="tab-audio-wave-layer tab-audio-wave-layer-1">
-                <svg
-                  className="tab-audio-wave-svg"
-                  viewBox="0 0 400 32"
-                  preserveAspectRatio="none"
-                >
-                  <path
-                    className="tab-audio-wave-fill"
-                    d="M0 26 C38 26 62 15 100 15 C138 15 162 26 200 26 C238 26 262 15 300 15 C338 15 362 26 400 26 L400 32 L0 32 Z"
-                  />
-                </svg>
-              </span>
-              <span className="tab-audio-wave-layer tab-audio-wave-layer-2">
-                <svg
-                  className="tab-audio-wave-svg"
-                  viewBox="0 0 400 32"
-                  preserveAspectRatio="none"
-                >
-                  <path
-                    className="tab-audio-wave-fill"
-                    d="M0 17 C36 17 64 27 100 27 C136 27 164 17 200 17 C236 17 264 27 300 27 C336 27 364 17 400 17 L400 32 L0 32 Z"
-                  />
-                </svg>
-              </span>
-            </span>
-          )}
+          <TabAudioWaveBg active={isSounding} />
 
           {draggedTabId !== null && depth > 0 && (
             <div
@@ -1068,10 +1094,17 @@ export const TabTree: React.FC<TabTreeProps> = ({
     );
   };
 
+  const orderedOriginGroups = activeOrigins.size > 0
+    ? [
+        ...originGroups.filter(group => !activeOrigins.has(group.sourceId)),
+        ...originGroups.filter(group => activeOrigins.has(group.sourceId)),
+      ]
+    : originGroups;
+
   return (
     <div ref={treeRef} className="tree-list" style={{ '--tree-indent': `${indentStep}px` } as React.CSSProperties}>
       <svg className="tab-origin-links" aria-hidden="true">
-        {originGroups.map(group => {
+        {orderedOriginGroups.map(group => {
           const isHighlighted = activeOrigins.has(group.sourceId);
           const isDimmed = activeOrigins.size > 0 && !isHighlighted;
           return (

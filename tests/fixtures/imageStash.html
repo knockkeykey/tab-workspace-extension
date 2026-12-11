@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 图片暂存验收（模拟工作区、本机真实图片存储）</title>
+    <style>body { margin: 0; } #root { width: 420px; height: 900px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoState } from '/src/demo/demoData';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { setMockRuntime } from '/src/shared/runtime';
+      import * as stashApi from '/src/shared/imageStash';
+      import * as historyApi from '/src/shared/history';
+      import * as snapshotApi from '/src/shared/snapshots';
+      const state = createDemoState();
+      const workspace = state.workspaces[0];
+      state.workspaces = ['a', 'b'].map(id => ({ ...workspace, id, name: id === 'a' ? '选题' : '资料',
+        windowId: 1, collapsed: false, color: 'purple', activeTab: 'todos', todos: [], dividers: [], rootOrder: [] }));
+      state.widgets = [];
+      state.panelOrder = state.workspaces.map(({ id }) => ({ kind: 'workspace', id }));
+      state.tabs = {};
+      state.windows = [{ windowId: 1, order: 0 }];
+      const saved = new URLSearchParams(location.search).has('fresh') ? null : localStorage.getItem('tabspace_image_stash_test');
+      window.chrome = { windows: { getCurrent: async () => ({ id: 1, incognito: false }) } };
+      const controller = createDemoRuntime(saved ? JSON.parse(saved) : state);
+      controller.bridge.subscribeEvents(event => {
+        if (event.type === 'STATE_UPDATED') localStorage.setItem('tabspace_image_stash_test', JSON.stringify(event.state));
+      });
+      window.stashReview = controller;
+      window.stashApi = stashApi;
+      window.historyApi = historyApi;
+      window.snapshotApi = snapshotApi;
+      setMockRuntime(controller.bridge);
+      createRoot(document.getElementById('root')).render(React.createElement(App));
+    </script>
+  </body>
+</html>

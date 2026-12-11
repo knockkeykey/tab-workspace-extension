@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TabSpace 面板排序验收（模拟数据）</title>
+    <style>body { margin: 0; } #root { width: 420px; height: 760px; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '/src/styles/tokens.css';
+      import { App } from '/src/sidepanel/App';
+      import { createDemoState } from '/src/demo/demoData';
+      import { createDemoRuntime } from '/src/demo/mockRuntime';
+      import { setMockRuntime } from '/src/shared/runtime';
+      const state = createDemoState();
+      const tab = Object.values(state.tabs)[0];
+      const workspace = state.workspaces[0];
+      state.workspaces = ['a', 'b'].map(id => ({ ...workspace, id, name: `工作区 ${id.toUpperCase()}`,
+        windowId: 1, collapsed: false, activeTab: 'tree', todos: [], dividers: [], rootOrder: [] }));
+      state.widgets = [];
+      state.panelOrder = state.workspaces.map(({ id }) => ({ kind: 'workspace', id }));
+      state.tabs = Object.fromEntries([1, 2, 3].map(tabId => [tabId, { ...tab, tabId,
+        workspaceId: tabId === 3 ? null : tabId === 1 ? 'a' : 'b', windowId: 1,
+        parentTabId: null, title: `标签 ${tabId}`, order: tabId, active: tabId === 1,
+        audible: false, manualTag: null, autoTag: null, positionPinned: false }]));
+      state.windows = [{ windowId: 1, order: 0 }];
+      window.chrome = { windows: { getCurrent: async () => ({ id: 1, incognito: false }) } };
+      const controller = createDemoRuntime(state);
+      window.panelReview = controller;
+      setMockRuntime(controller.bridge);
+      createRoot(document.getElementById('root')).render(React.createElement(App));
+    </script>
+  </body>
+</html>

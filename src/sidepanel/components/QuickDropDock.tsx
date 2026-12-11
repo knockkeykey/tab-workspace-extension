@@ -3,6 +3,10 @@ import { Inbox, Plus } from 'lucide-react';
 import { usePresence } from '../../shared/motion';
 import type { TabNode, Workspace } from '../../shared/types';
 
+export type QuickDropTarget =
+  | { kind: 'workspace'; workspace: Workspace }
+  | { kind: 'ungrouped' };
+
 type HoveredTarget =
   | { kind: 'workspace'; id: string }
   | { kind: 'ungrouped' }
@@ -11,7 +15,7 @@ type HoveredTarget =
 
 interface QuickDropDockProps {
   draggedTab: TabNode | null;
-  workspaces: Workspace[];
+  targets: QuickDropTarget[];
   tabCountsByWorkspace: Map<string, number>;
   onDropToWorkspace: (workspace: Workspace, tabId: number) => void;
   onDropToUngrouped: (tabId: number) => void;
@@ -21,7 +25,7 @@ interface QuickDropDockProps {
 
 export const QuickDropDock: React.FC<QuickDropDockProps> = ({
   draggedTab,
-  workspaces,
+  targets,
   tabCountsByWorkspace,
   onDropToWorkspace,
   onDropToUngrouped,
@@ -60,6 +64,44 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
 
   const showUngroupedTarget = activeTab.workspaceId !== null;
 
+  const renderUngroupedTarget = () => {
+    if (!showUngroupedTarget) return null;
+    return (
+      <div
+        key="ungrouped"
+        className={[
+          'quick-drop-chip',
+          'is-ungrouped',
+          hovered?.kind === 'ungrouped' ? 'is-over' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          if (hovered?.kind !== 'ungrouped') {
+            setHovered({ kind: 'ungrouped' });
+          }
+        }}
+        onDragLeave={(e) =>
+          handleChipDragLeave(e, hovered?.kind === 'ungrouped')
+        }
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const tabId = resolveSourceTabId(e);
+          setHovered(null);
+          onDropToUngrouped(tabId);
+          onDragCleanup();
+        }}
+      >
+        <Inbox size={12} className="quick-drop-chip-icon" />
+        <span className="quick-drop-name">未分组</span>
+      </div>
+    );
+  };
+
   return (
     <aside
       className="quick-drop-dock"
@@ -77,7 +119,9 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
       }}
     >
       <div className="quick-drop-chips">
-        {workspaces.map((ws) => {
+        {targets.map((target) => {
+          if (target.kind === 'ungrouped') return renderUngroupedTarget();
+          const ws = target.workspace;
           const isCurrent = activeTab.workspaceId === ws.id;
           const isOver = hovered?.kind === 'workspace' && hovered.id === ws.id;
           const count = tabCountsByWorkspace.get(ws.id) ?? 0;
@@ -127,40 +171,6 @@ export const QuickDropDock: React.FC<QuickDropDockProps> = ({
             </div>
           );
         })}
-
-        {showUngroupedTarget && (
-          <div
-            className={[
-              'quick-drop-chip',
-              'is-ungrouped',
-              hovered?.kind === 'ungrouped' ? 'is-over' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              e.dataTransfer.dropEffect = 'move';
-              if (hovered?.kind !== 'ungrouped') {
-                setHovered({ kind: 'ungrouped' });
-              }
-            }}
-            onDragLeave={(e) =>
-              handleChipDragLeave(e, hovered?.kind === 'ungrouped')
-            }
-            onDrop={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              const tabId = resolveSourceTabId(e);
-              setHovered(null);
-              onDropToUngrouped(tabId);
-              onDragCleanup();
-            }}
-          >
-            <Inbox size={12} className="quick-drop-chip-icon" />
-            <span className="quick-drop-name">未分组</span>
-          </div>
-        )}
 
         <div
           className={[

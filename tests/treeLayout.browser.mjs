@@ -260,7 +260,63 @@ await page.evaluate(() => {
 });
 await page.hover('#tab-row-200');
 assert.equal(await page.evaluate(() => document.querySelector('iframe').contentDocument.querySelectorAll('.tab-row.is-origin-related').length), 2, 'Hover highlights source and target together');
+
+// Chained sibling origins (100 -> 200 -> 300) should share the same rail instead of shifting into a second lane.
+await page.evaluate(() => {
+  const w = document.querySelector('iframe').contentWindow;
+  const nodes = w.treeReview.getNodes();
+  nodes.push({
+    ...nodes.find(n => n.tabId === 200),
+    tabId: 300,
+    order: 200,
+    title: '链式同级标签页',
+    createdFrom: { tabId: 200, title: '项目管理 · ONES' },
+  });
+  w.treeReview.updateNode(300, {});
+});
+await page.waitForSelector('.tab-origin-links g[data-source-tab="200"]');
+const chained = await page.evaluate(() => {
+  const doc = document.querySelector('iframe').contentDocument;
+  const first = doc.querySelector('.tab-origin-links g[data-source-tab="100"] .origin-source-dot');
+  const second = doc.querySelector('.tab-origin-links g[data-source-tab="200"] .origin-source-dot');
+  const brackets = [...doc.querySelectorAll('.tab-origin-links g')].map(el => el.getBoundingClientRect());
+  return {
+    firstX: Number(first.getAttribute('cx')),
+    secondX: Number(second.getAttribute('cx')),
+    allInsideViewport: brackets.every(rect => rect.left >= 0),
+  };
+});
+assert.equal(chained.firstX, chained.secondX, `Chained sibling origins should share the same x rail: ${JSON.stringify(chained)}`);
+assert(chained.allInsideViewport, `Chained origin brackets stay inside viewport: ${JSON.stringify(chained)}`);
+
+// Truly overlapping (non-chained) sibling ranges (100 -> 300 and 200 -> 400) should still separate into distinct lanes.
+await page.evaluate(() => {
+  const w = document.querySelector('iframe').contentWindow;
+  const nodes = w.treeReview.getNodes();
+  nodes.push({
+    ...nodes.find(n => n.tabId === 200),
+    tabId: 400,
+    order: 300,
+    title: '交叉重叠标签页',
+    createdFrom: { tabId: 200, title: '项目管理 · ONES' },
+  });
+  w.treeReview.updateNode(200, { createdFrom: undefined });
+  w.treeReview.updateNode(300, { createdFrom: { tabId: 100, title: '创建时的标题' } });
+});
+await page.waitForSelector('.tab-origin-links g[data-source-tab="200"][data-target-tab="400"]');
+const overlapping = await page.evaluate(() => {
+  const doc = document.querySelector('iframe').contentDocument;
+  const first = doc.querySelector('.tab-origin-links g[data-source-tab="100"] .origin-source-dot');
+  const second = doc.querySelector('.tab-origin-links g[data-source-tab="200"] .origin-source-dot');
+  return {
+    firstX: Number(first.getAttribute('cx')),
+    secondX: Number(second.getAttribute('cx')),
+  };
+});
+assert.notEqual(overlapping.firstX, overlapping.secondX, `Overlapping non-chained origins should separate lanes: ${JSON.stringify(overlapping)}`);
+
 checks.push('sibling visual bracket, paired hover, no caption, same depth and row height at 220/320/420px');
+checks.push('chained sibling origins share one rail; overlapping non-chained origins still split lanes');
 console.log(JSON.stringify({ passed: checks }, null, 2));
 console.log(await page.screenshot({
   path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tree-layout-verified.png',

@@ -1,32 +1,30 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  CalendarDays,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Inbox,
-  Timer,
-  Trash2,
 } from 'lucide-react';
 import { Collapsible } from '../../shared/Collapsible';
 import { useFlipList } from '../../shared/motion';
 import type { TodoItem } from '../../shared/types';
+import { TodoRow, type FormattedDue } from './TodoRow';
 
-export interface FormattedDue {
-  label: string;
-  overdue: boolean;
-  countdown: boolean;
-}
+export type { FormattedDue };
 
 interface TodoCalendarViewProps {
   todos: TodoItem[];
   nowMs: number;
   selectedDate: Date;
+  activeTimeTodoId: string | null;
+  editingTodoId: string | null;
   onSelectDate: (date: Date) => void;
   onToggleTodo: (todo: TodoItem) => void;
   onDeleteTodo: (todoId: string) => void;
+  onOpenTimePicker: (todo: TodoItem, anchorEl: HTMLElement) => void;
+  onStartEdit: (todoId: string) => void;
+  onSaveEdit: (todoId: string, nextTitle: string) => void;
+  onCancelEdit: () => void;
   formatDue: (ts: number, nowMs: number, completed: boolean, isCountdown?: boolean) => FormattedDue;
 }
 
@@ -110,9 +108,15 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
   todos,
   nowMs,
   selectedDate,
+  activeTimeTodoId,
+  editingTodoId,
   onSelectDate,
   onToggleTodo,
   onDeleteTodo,
+  onOpenTimePicker,
+  onStartEdit,
+  onSaveEdit,
+  onCancelEdit,
   formatDue,
 }) => {
   const [viewYear, setViewYear] = useState<number>(() => selectedDate.getFullYear());
@@ -221,53 +225,20 @@ export const TodoCalendarView: React.FC<TodoCalendarViewProps> = ({
       : null;
 
     return (
-      <div className="todo-item" key={todo.id} data-flip-key={todo.id}>
-        <button
-          type="button"
-          className={`todo-check ${todo.completed ? 'checked' : ''}`}
-          onClick={() => onToggleTodo(todo)}
-        >
-          {todo.completed && <Check size={11} strokeWidth={3} />}
-        </button>
-
-        <div className="todo-main">
-          <div className={`todo-title ${todo.completed ? 'done' : ''}`}>{todo.title}</div>
-          {due && (
-            <div
-              className={`todo-due ${
-                due.overdue && !todo.completed
-                  ? 'overdue'
-                  : due.countdown && !todo.completed
-                    ? 'countdown'
-                    : ''
-              }`}
-            >
-              {due.countdown ? <Timer size={10} /> : <Clock size={10} />}
-              <span>{due.label}</span>
-            </div>
-          )}
-        </div>
-
-        {showJumpDate && todo.dueAt !== undefined && (
-          <button
-            type="button"
-            className="todo-cal-jump"
-            title="定位到该日期"
-            onClick={() => jumpToDate(new Date(todo.dueAt!))}
-          >
-            <CalendarDays size={12} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="todo-del"
-          title="删除待办"
-          onClick={() => onDeleteTodo(todo.id)}
-        >
-          <Trash2 size={12} />
-        </button>
-      </div>
+      <TodoRow
+        key={todo.id}
+        todo={todo}
+        due={due}
+        isTimeOpen={activeTimeTodoId === todo.id}
+        isEditing={editingTodoId === todo.id && !todo.completed}
+        onToggle={onToggleTodo}
+        onDelete={onDeleteTodo}
+        onOpenTimePicker={onOpenTimePicker}
+        onStartEdit={onStartEdit}
+        onSaveEdit={onSaveEdit}
+        onCancelEdit={onCancelEdit}
+        onJumpDate={showJumpDate ? (dueAt) => jumpToDate(new Date(dueAt)) : undefined}
+      />
     );
   };
 

@@ -726,6 +726,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
               <TodoList
                 workspaceId={workspace.id}
                 todos={workspace.todos}
+                stashedImages={workspace.stashedImages}
               />
             )}
           </div>

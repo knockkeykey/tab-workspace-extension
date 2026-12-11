@@ -404,6 +404,9 @@ export function normalizePanelOrder(
           seen.add(key);
           result.push({ kind: 'widget', id: ref.id });
         }
+      } else if (ref.kind === 'ungrouped' && ref.id === 'ungrouped' && !seen.has('ungrouped')) {
+        seen.add('ungrouped');
+        result.push({ kind: 'ungrouped', id: 'ungrouped' });
       }
     }
   }
@@ -424,6 +427,8 @@ export function normalizePanelOrder(
     }
   }
 
+  // Keep the slot even while empty. Old layouts retain their previous bottom position.
+  if (!seen.has('ungrouped')) result.push({ kind: 'ungrouped', id: 'ungrouped' });
   return result;
 }
 

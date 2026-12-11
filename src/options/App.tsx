@@ -23,9 +23,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { fetchAppState, sendMessage } from '../shared/runtime';
+import { collectStashedImages, deleteImageBlobs, exportImageBackup, prepareImageBackup } from '../shared/imageStash';
 import { DEFAULT_SMART_GROUP_RULES, DEFAULT_TAG_RULES } from '../shared/tagEngine';
 import { applyTheme } from '../shared/theme';
-import type { Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
+import type { AppState, Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
 import { SettingsEditor } from './settingsEditor';
 import { DomainTagSettings } from './DomainTagSettings';
 import { SnapshotSettings } from './SnapshotSettings';
@@ -330,17 +331,20 @@ export const App: React.FC = () => {
   // ==================== Export / Import ====================
 
   const handleExport = async () => {
-    await editor.current?.flush();
-    const res = await sendMessage<{ ok: boolean; data: unknown }>({ type: 'EXPORT_STATE' });
-    if (!res?.ok) return;
-    const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `tabspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    flashStatus('已导出备份文件');
+    try {
+      await editor.current?.flush();
+      const res = await sendMessage<{ ok: boolean; data: AppState }>({ type: 'EXPORT_STATE' });
+      if (!res?.ok) throw new Error('无法读取工作区数据');
+      const backup = await exportImageBackup(res.data);
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tabspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      flashStatus('已导出备份文件（含暂存原图）');
+    } catch (error) { flashStatus(`备份导出失败：${error instanceof Error ? error.message : '请重试'}`); }
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -348,18 +352,20 @@ export const App: React.FC = () => {
     if (!file) return;
     try {
       const text = await file.text();
-      const payload = JSON.parse(text);
+      const prepared = await prepareImageBackup(JSON.parse(text));
       await editor.current?.flush();
-      const res = await sendMessage<{ ok: boolean }>({ type: 'IMPORT_STATE', payload });
+      const res = await sendMessage<{ ok: boolean; error?: string }>({ type: 'IMPORT_STATE', payload: prepared.payload });
       if (res?.ok) {
         const fresh = await fetchAppState();
+        const retained = collectStashedImages(fresh);
+        await deleteImageBlobs(prepared.stagedIds.filter(id => !retained.has(id)));
         editor.current?.replace(fresh.settings);
         flashStatus('备份导入成功');
       } else {
-        flashStatus('备份文件格式无效');
+        flashStatus(res?.error || '备份文件格式无效');
       }
-    } catch {
-      flashStatus('解析备份文件失败');
+    } catch (error) {
+      flashStatus(`备份导入失败：${error instanceof Error ? error.message : '请重试'}`);
     }
     e.target.value = '';
   };

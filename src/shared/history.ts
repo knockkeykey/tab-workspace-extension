@@ -10,6 +10,7 @@ export const HISTORY_LABELS: Partial<Record<RuntimeMessage['type'], string>> = {
   SET_ALL_WORKSPACES_COLLAPSED: '折叠工作区', DELETE_WORKSPACE: '解散工作区',
   ARCHIVE_WORKSPACE: '归档工作区', RESTORE_ARCHIVE: '恢复归档', DELETE_ARCHIVE: '删除归档',
   ADD_TODO: '添加待办', UPDATE_TODO: '修改待办', DELETE_TODO: '删除待办',
+  ADD_STASH_IMAGES: '暂存图片', DELETE_STASH_IMAGE: '删除暂存图片',
   CREATE_WORKSPACE_TAB: '新建标签页', CREATE_SIBLING_TAB: '新建同级标签',
   CREATE_CHILD_TAB: '新建子标签', DUPLICATE_TAB: '复制标签页', CLOSE_TAB: '关闭标签页',
   TOGGLE_TAB_COLLAPSE: '折叠标签', SET_TAB_TAG: '修改标签文字和颜色', SET_TAB_EMOJI: '修改标签表情', MOVE_TAB: '移动标签页',

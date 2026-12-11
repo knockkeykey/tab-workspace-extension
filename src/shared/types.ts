@@ -36,6 +36,14 @@ export interface TodoItem {
   createdAt: number;
 }
 
+export interface StashedImage {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  createdAt: number;
+}
+
 export interface WorkspaceDivider {
   id: string;
   label?: string;
@@ -111,7 +119,8 @@ export type PanelWidget = SedentaryWidget | QuickLinksWidget;
 
 export type PanelItemRef =
   | { kind: 'workspace'; id: string }
-  | { kind: 'widget'; id: string };
+  | { kind: 'widget'; id: string }
+  | { kind: 'ungrouped'; id: 'ungrouped' };
 
 export interface WindowInfo {
   windowId: number;
@@ -130,6 +139,7 @@ export interface Workspace {
   collapsed: boolean;
   activeTab: 'tree' | 'todos';
   todos: TodoItem[];
+  stashedImages?: StashedImage[];
   dividers: WorkspaceDivider[];
   rootOrder: WorkspaceRootEntry[];
   // Tabs awaiting browser session restoration; kept out of the live tab list.
@@ -191,6 +201,7 @@ export interface ArchivedWorkspace {
   createdAt: number;
   tabs: ArchivedTabSnapshot[];
   todos: TodoItem[];
+  stashedImages?: StashedImage[];
   dividers?: ArchivedDividerSnapshot[];
   rootOrder?: ArchivedRootEntry[];
 }
@@ -373,8 +384,17 @@ export type RuntimeMessage =
   | { type: 'RESTORE_ARCHIVE'; archiveId: string; tabIds?: string[]; deleteAfter?: boolean; windowId?: number }
   | { type: 'DELETE_ARCHIVE'; archiveId: string }
   | { type: 'ADD_TODO'; workspaceId: string; title: string; dueAt?: number; isCountdown?: boolean }
-  | { type: 'UPDATE_TODO'; workspaceId: string; todoId: string; patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'dueAt' | 'isCountdown'>> }
+  | {
+      type: 'UPDATE_TODO';
+      workspaceId: string;
+      todoId: string;
+      patch: Partial<Pick<TodoItem, 'title' | 'completed' | 'isCountdown'>> & {
+        dueAt?: number | null;
+      };
+    }
   | { type: 'DELETE_TODO'; workspaceId: string; todoId: string }
+  | { type: 'ADD_STASH_IMAGES'; workspaceId: string; images: StashedImage[] }
+  | { type: 'DELETE_STASH_IMAGE'; workspaceId: string; imageId: string }
   | { type: 'ACTIVATE_TAB'; tabId: number }
   | { type: 'SET_TABS_MUTED'; tabIds: number[]; muted: boolean }
   | { type: 'RETURN_TO_RECENT_TAB'; windowId: number; tabId?: number }

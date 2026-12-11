@@ -27,6 +27,7 @@ import {
 } from '../shared/widgets';
 import { DEMO_ICONS } from './demoIcons';
 import { refreshDomainTags, setDomainTag } from '../shared/domainTagging';
+import { updateImageStash } from '../shared/imageStash';
 
 const COLORS: WorkspaceColorId[] = ['blue', 'purple', 'teal', 'orange', 'green', 'indigo', 'pink', 'red'];
 
@@ -145,10 +146,9 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
+        state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
         state.workspaces.push(ws);
-        state.panelOrder = [
-          ...normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets),
-        ];
+        state.panelOrder.push({ kind: 'workspace', id: ws.id });
         emitState();
         return { ok: true, workspace: ws } as unknown as T;
       }
@@ -414,6 +414,13 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         return { ok: true } as T;
       }
 
+      case 'ADD_STASH_IMAGES':
+      case 'DELETE_STASH_IMAGE': {
+        const result = await updateImageStash(state, msg, async () => {});
+        if (result.ok) emitState();
+        return result as T;
+      }
+
       case 'ADD_TODO': {
         const ws = state.workspaces.find((w) => w.id === msg.workspaceId);
         if (ws) {
@@ -434,7 +441,18 @@ export function createDemoRuntime(initialState: AppState): DemoRuntimeController
         const ws = state.workspaces.find((w) => w.id === msg.workspaceId);
         const todo = ws?.todos.find((t) => t.id === msg.todoId);
         if (todo) {
-          Object.assign(todo, msg.patch);
+          const { dueAt, ...restPatch } = msg.patch;
+          Object.assign(todo, restPatch);
+          if (dueAt === null) {
+            delete todo.dueAt;
+            todo.isCountdown = false;
+            todo.notified = false;
+          } else if (dueAt !== undefined) {
+            if (dueAt !== todo.dueAt) {
+              todo.notified = false;
+            }
+            todo.dueAt = dueAt;
+          }
           emitState();
         }
         return { ok: true } as T;

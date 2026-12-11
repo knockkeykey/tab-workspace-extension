@@ -13,7 +13,8 @@ import {
   testDeepSeekConnection,
 } from '../shared/deepseekOrganize';
 import { restoreWorkspaceTabs } from '../shared/tabRestore';
-import { SnapshotStore, SNAPSHOT_ALARM, snapshotTabs, type Snapshot } from '../shared/snapshots';
+import { SnapshotStore, SNAPSHOT_ALARM, SNAPSHOT_STORAGE_KEY, snapshotTabs, type Snapshot } from '../shared/snapshots';
+import { collectStashedImages, commitImageBlobs, pruneImageBlobs, updateImageStash } from '../shared/imageStash';
 import { ExternalTabReturn, EXTERNAL_RETURN_STORAGE_KEY, type ExternalReturnSnapshot } from '../shared/externalTabReturn';
 import { TabCloseFocus, CLOSE_FOCUS_STORAGE_KEY, type CloseFocusSnapshot } from '../shared/tabCloseFocus';
 import {
@@ -689,6 +690,7 @@ function buildArchiveFromWorkspace(ws: Workspace, rawWsTabs: TabNode[]): Archive
     createdAt: ws.createdAt,
     tabs: snapshots,
     todos: ws.todos.map((td) => ({ ...td })),
+    stashedImages: ws.stashedImages?.map(image => ({ ...image })),
     ...(archivedDividers.length > 0
       ? { dividers: archivedDividers, rootOrder: archivedRootOrder }
       : {}),
@@ -1863,6 +1865,7 @@ async function restoreSnapshotCopy(snapshot: Snapshot, msg: Extract<RuntimeMessa
     const ids = new Map(tabs.map(tab => [tab.tabId, nextId--]));
     ws.todos = source.todos.map(todo => ({ ...todo, id: uid('todo'),
       notified: Boolean(todo.notified || (todo.dueAt && todo.dueAt <= Date.now())) }));
+    ws.stashedImages = source.stashedImages?.map(image => ({ ...image }));
     ws.dividers = source.dividers.map(divider => ({ ...divider }));
     ws.rootOrder = source.rootOrder.flatMap<WorkspaceRootEntry>(entry => entry.kind === 'divider' ? [{ ...entry }]
       : ids.has(entry.tabId) ? [{ kind: 'tab' as const, tabId: ids.get(entry.tabId)! }] : []);
@@ -2307,9 +2310,15 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if ('groupId' in changeInfo && !internalActiveTabMoves.has(tabId)) {
     const pendingGrouping = internalGroupingTabs.get(tabId);
     if (pendingGrouping) {
-      const nativeWorkspace = tab.groupId === undefined || tab.groupId === TAB_GROUP_NONE
-        ? undefined : findWorkspaceByChromeGroup(tab.groupId);
-      workspaceId = nativeWorkspace?.id ?? pendingGrouping.workspaceId;
+      if (pendingGrouping.workspaceId === null) {
+        // Late native inheritance must not undo an explicit ungroup operation.
+        workspaceId = null;
+        if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_NONE) await ungroupChromeTab(tabId);
+      } else {
+        const nativeWorkspace = tab.groupId === undefined || tab.groupId === TAB_GROUP_NONE
+          ? undefined : findWorkspaceByChromeGroup(tab.groupId);
+        workspaceId = nativeWorkspace?.id ?? pendingGrouping.workspaceId;
+      }
       if (parentTabId !== null && state.tabs[parentTabId]?.workspaceId !== workspaceId) parentTabId = null;
     } else {
       const wsFromGroup =
@@ -2520,7 +2529,7 @@ chrome.windows.onRemoved.addListener(async (windowId) => {
     const removeWsIds = new Set<string>();
     for (const ws of windowWorkspaces) {
       const wsTabs = Object.values(state.tabs).filter((t) => t.workspaceId === ws.id);
-      if (wsTabs.length > 0 || ws.todos.length > 0) {
+      if (wsTabs.length > 0 || ws.todos.length > 0 || (ws.stashedImages?.length ?? 0) > 0) {
         const archive = buildArchiveFromWorkspace(ws, wsTabs);
         state.archives.unshift(archive);
       }
@@ -2696,8 +2705,9 @@ async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Pr
         null,
         targetWindowId
       );
-      state.workspaces.unshift(ws);
-      state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
+      state.panelOrder = normalizePanelOrder(state.panelOrder, state.workspaces, state.widgets);
+      state.workspaces.push(ws);
+      state.panelOrder.push({ kind: 'workspace', id: ws.id });
       persistAndBroadcast(true);
       return { ok: true, workspace: ws };
     }
@@ -3078,6 +3088,7 @@ async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Pr
       const targetWindowId = (await getDefaultTargetWindowId(msg.windowId)) ?? null;
       const ws = createWorkspaceObject(arc.name, arc.color, null, targetWindowId);
       ws.todos = arc.todos.map((td) => ({ ...td }));
+      ws.stashedImages = arc.stashedImages?.map(image => ({ ...image }));
       state.workspaces.unshift(ws);
       state.panelOrder.unshift({ kind: 'workspace', id: ws.id });
 
@@ -3175,6 +3186,13 @@ async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Pr
       return { ok: true };
     }
 
+    case 'ADD_STASH_IMAGES':
+    case 'DELETE_STASH_IMAGE': {
+      const result = await updateImageStash(state, msg, () => saveAppState(state));
+      if (result.ok) persistAndBroadcast(true);
+      return result;
+    }
+
     case 'ADD_TODO': {
       const ws = findWorkspaceById(msg.workspaceId);
       if (!ws || !msg.title.trim()) return { ok: false };
@@ -3201,13 +3219,21 @@ async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Pr
       const ws = findWorkspaceById(msg.workspaceId);
       const todo = ws?.todos.find((t) => t.id === msg.todoId);
       if (!ws || !todo) return { ok: false };
-      if (msg.patch.dueAt !== undefined && msg.patch.dueAt !== todo.dueAt) {
+      const { dueAt, ...restPatch } = msg.patch;
+      Object.assign(todo, restPatch);
+      if (dueAt === null) {
+        delete todo.dueAt;
+        todo.isCountdown = false;
         todo.notified = false;
+      } else if (dueAt !== undefined) {
+        if (dueAt !== todo.dueAt) {
+          todo.notified = false;
+        }
+        todo.dueAt = dueAt;
       }
-      Object.assign(todo, msg.patch);
-      if (todo.completed) {
+      if (todo.completed || !todo.dueAt || !todo.isCountdown) {
         chrome.alarms.clear(todoAlarmName(todo.id)).catch(() => {});
-      } else if (todo.isCountdown && todo.dueAt && todo.dueAt > Date.now()) {
+      } else if (todo.dueAt > Date.now()) {
         chrome.alarms.create(todoAlarmName(todo.id), { when: todo.dueAt }).catch(() => {});
       }
       ws.updatedAt = Date.now();
@@ -4036,6 +4062,8 @@ async function executeMessage(msg: RuntimeMessage, restoreSource?: Snapshot): Pr
     case 'IMPORT_STATE': {
       const incoming = msg.payload as Partial<AppState> | null;
       if (!incoming || typeof incoming !== 'object') return { ok: false, error: '无效的备份文件' };
+      // Verify originals before introducing any references from the imported metadata.
+      await commitImageBlobs([...collectStashedImages(incoming).values()]);
       if (incoming.domainTagging) state.domainTagging = sanitizeDomainTagging(incoming.domainTagging);
       if (Array.isArray(incoming.recentTagEmojis)) {
         state.recentTagEmojis = incoming.recentTagEmojis
@@ -4157,6 +4185,16 @@ function handleMessage(msg: RuntimeMessage): Promise<unknown> {
       }
       historyBusy = false;
       if (label || msg.type === 'UNDO' || msg.type === 'REDO' || msg.type === 'IMPORT_STATE') persistAndBroadcast(true);
+      if (typeof indexedDB !== 'undefined' && (label || msg.type === 'IMPORT_STATE' ||
+          msg.type === 'UNDO' || msg.type === 'REDO' || msg.type === 'CREATE_SNAPSHOT')) {
+        // Snapshots and undo history retain their originals until those records expire.
+        // Upload leases protect image files staged by another side-panel instance.
+        try {
+          await saveAppState(state);
+          const savedSnapshots = await chrome.storage.local.get(SNAPSHOT_STORAGE_KEY);
+          await pruneImageBlobs(state, history, savedSnapshots[SNAPSHOT_STORAGE_KEY]);
+        } catch (error) { console.warn('TabSpace: image storage cleanup deferred', error); }
+      }
     }
   };
   const result = messageQueue.then(run, run);
