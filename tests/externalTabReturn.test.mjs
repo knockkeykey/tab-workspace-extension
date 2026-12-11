@@ -31,6 +31,7 @@ function setup({ cold = false, tabs, session = {} } = {}) {
   const local = {};
   const copy = value => JSON.parse(JSON.stringify(value));
   let failActivate = false;
+  let failRemove = false;
   const chrome = {
     runtime: inert, alarms: inert, notifications: inert, sidePanel: inert,
     windows: Object.assign(Object.create(inert), {
@@ -57,6 +58,7 @@ function setup({ cold = false, tabs, session = {} } = {}) {
       },
       remove: async id => {
         calls.push(['remove', id]);
+        if (failRemove) throw new Error('close refused');
         const tab = live.get(id);
         live.delete(id);
         if (tab.active) {
@@ -108,7 +110,7 @@ function setup({ cold = false, tabs, session = {} } = {}) {
   const topTarget = (windowId = 1) => recent(windowId)?.[0];
   const back = (windowId = 1, tabId) => h.message({ type: 'RETURN_TO_RECENT_TAB', windowId, tabId });
   return { h, live, calls, saved, listeners, create, activate, update, recent, topTarget, back,
-    failActivation(value) { failActivate = value; } };
+    failActivation(value) { failActivate = value; }, failClose(value) { failRemove = value; } };
 }
 
 for (const timing of ['before', 'after', 'concurrent']) {
@@ -305,4 +307,22 @@ test('moving a tab to another window removes it from the source window MRU', asy
   assert.equal(s.recent(1), undefined);
   await s.activate(1);
   assert.deepEqual(s.recent(2), [21, 20]);
+});
+
+test('automatic duplicate handling leaves an established tab open after navigation', async () => {
+  const s = setup();
+  s.h.state.settings.dedupEnabled = true;
+  await s.update(1, { url: s.live.get(2).url });
+  assert.equal(s.h.state.tabs[1].url, s.live.get(2).url);
+  assert.ok(s.live.has(1));
+  assert.equal(s.calls.some(([action]) => action === 'remove'), false);
+});
+
+test('a rejected duplicate close keeps the new page in the sidebar and browser', async () => {
+  const s = setup();
+  s.h.state.settings.dedupEnabled = true;
+  s.failClose(true);
+  await s.create(3, { url: s.live.get(2).url });
+  assert.ok(s.live.has(3));
+  assert.ok(s.h.state.tabs[3]);
 });

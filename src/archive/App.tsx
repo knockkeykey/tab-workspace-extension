@@ -1,3 +1,4 @@
+import { StorageNotice } from '../shared/StorageNotice';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCircle2, Circle, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useFlipList } from '../shared/motion';
@@ -22,6 +23,8 @@ function formatDate(ts: number): string {
 const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => {
   const [tab, setTab] = useState<'tree' | 'todos'>('tree');
   const [restoreState, setRestoreState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const [restoreError, setRestoreError] = useState('');
+  const restoreInFlight = useRef(false);
   const restoreTimerRef = useRef<number | null>(null);
   const tree = useMemo(() => buildArchivedTree(archive.tabs), [archive.tabs]);
 
@@ -32,19 +35,25 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
   }, []);
 
   const handleRestore = async () => {
-    if (restoreState === 'busy') return;
+    if (restoreState === 'done' || restoreInFlight.current) return;
+    restoreInFlight.current = true;
     setRestoreState('busy');
+    setRestoreError('');
     try {
-      await sendMessage({
+      const result = await sendMessage<{ ok: boolean; error?: string }>({
         type: 'RESTORE_ARCHIVE',
         archiveId: archive.id,
         deleteAfter: false,
       });
+      if (!result.ok) throw new Error(result.error || '归档恢复失败');
       setRestoreState('done');
       if (restoreTimerRef.current !== null) window.clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = window.setTimeout(() => setRestoreState('idle'), 1800);
-    } catch {
+    } catch (error) {
+      setRestoreError(error instanceof Error ? error.message : '归档恢复失败，请重试');
       setRestoreState('idle');
+    } finally {
+      restoreInFlight.current = false;
     }
   };
 
@@ -107,7 +116,7 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
         <div className="arc-actions">
           <button
             className="btn-apple"
-            disabled={restoreState === 'busy'}
+            disabled={restoreState !== 'idle'}
             onClick={() => void handleRestore()}
           >
             {restoreState === 'done' ? <Check size={13} /> : <RotateCcw size={13} />}
@@ -122,6 +131,8 @@ const ArchivedCard: React.FC<{ archive: ArchivedWorkspace }> = ({ archive }) => 
           </button>
         </div>
       </div>
+
+      {restoreError && <p className="arc-empty" role="alert">{restoreError}</p>}
 
       <div className="arc-segmented" data-active={tab}>
         <button
@@ -224,6 +235,7 @@ export const App: React.FC = () => {
   return (
     <div className="page-shell">
       <div className="page-container">
+        <StorageNotice />
         <header className="page-header">
           <div>
             <h1 className="page-title">归档工作区</h1>

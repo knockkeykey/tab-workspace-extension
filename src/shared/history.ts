@@ -14,6 +14,7 @@ export const HISTORY_LABELS: Partial<Record<RuntimeMessage['type'], string>> = {
   CREATE_WORKSPACE_TAB: '新建标签页', CREATE_SIBLING_TAB: '新建同级标签',
   CREATE_CHILD_TAB: '新建子标签', DUPLICATE_TAB: '复制标签页', CLOSE_TAB: '关闭标签页',
   TOGGLE_TAB_COLLAPSE: '折叠标签', SET_TAB_TAG: '修改标签文字和颜色', SET_TAB_EMOJI: '修改标签表情', MOVE_TAB: '移动标签页',
+  MOVE_TAB_TO_NEW_WINDOW: '移至新窗口',
   ADD_DIVIDER: '添加分隔线', UPDATE_DIVIDER: '修改分隔线', DELETE_DIVIDER: '删除分隔线',
   REORDER_WORKSPACE_ITEM: '工作区内排序', QUICK_ORGANIZE_WORKSPACE: '整理工作区',
   EXECUTE_WORKSPACE_CLEANUP: '清理噪音标签', APPLY_AI_ORGANIZE_WORKSPACE: 'AI 整理工作区',

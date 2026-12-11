@@ -226,6 +226,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
         type: 'EXECUTE_WORKSPACE_CLEANUP',
         workspaceId: workspace.id,
         tabIds,
+        expectedUrls: Object.fromEntries((cleanupPlan?.candidates ?? []).map(tab => [tab.tabId, tab.url])),
       });
       if (res?.ok) {
         setCleanupPlan(null);
@@ -681,7 +682,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
           <div key={currentActiveTab} className={animateViewSwitch ? 'view-panel-enter' : undefined}>
             {currentActiveTab === 'tree' ? (
               <>
-                {(workspace.recoveryTabs?.length || (workspace.chromeGroupId === null && tabs.length > 0)) ? (
+                {(workspace.recoveryTabs?.length || tabs.some(tab => workspace.chromeGroupId === null || tab.pendingChromeGrouping)) ? (
                   <div className="ws-recovery" role="status">
                     <span>{workspace.recoveryTabs?.length
                       ? `已保存 ${workspace.recoveryTabs.length} 个标签页，等待恢复`

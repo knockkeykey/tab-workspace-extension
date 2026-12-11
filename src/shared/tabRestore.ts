@@ -6,13 +6,14 @@ export function restoreWorkspaceTabs(
 ): Map<number, TabNode> {
   const restored = new Map<number, TabNode>();
   const claimed = new Set<number>();
-  let nextTemporaryId = Math.min(0, ...state.workspaces.flatMap(ws =>
+  let nextTemporaryId = Math.min(0, ...(state.ungroupedRecoveryTabs ?? []).map(tab => tab.tabId), ...state.workspaces.flatMap(ws =>
     (ws.recoveryTabs ?? []).map(tab => tab.tabId))) - 1;
 
   for (const ws of state.workspaces) {
     const pendingIds = new Set((ws.recoveryTabs ?? []).map(tab => tab.tabId));
     const saved = [...new Map([...(ws.recoveryTabs ?? []), ...Object.values(state.tabs)
-      .filter(tab => tab.workspaceId === ws.id)].map(tab => [tab.tabId, tab])).values()];
+      .filter(tab => tab.workspaceId === ws.id && !(sameBrowserSession && pendingIds.size && tab.workspaceRecoveryUnmatched))]
+      .map(tab => [tab.tabId, tab])).values()];
     if (!saved.length) continue;
     const candidates = liveTabs.filter(tab => {
       if (tab.id === undefined || claimed.has(tab.id) || tab.windowId !== ws.windowId) return false;
@@ -29,10 +30,11 @@ export function restoreWorkspaceTabs(
       const knownOtherWorkspace = previous?.workspaceId && previous.workspaceId !== ws.id &&
         previous.windowId === tab.windowId && (sameBrowserSession || previous.url === (tab.url || tab.pendingUrl));
       if (ungrouped && knownOtherWorkspace) return false;
-      // A URL is page content, not ownership. Only an already-owned ID may
-      // survive losing its native group; never claim arbitrary ungrouped pages.
+      // A native ungroup is authoritative. Keep ownership of an ungrouped
+      // ID only when an explicit grouping operation still needs to finish.
       return (ws.chromeGroupId !== null && tab.groupId === ws.chromeGroupId) ||
-        (ungrouped && sameBrowserSession && previous?.workspaceId === ws.id && previous.windowId === tab.windowId);
+        (ungrouped && sameBrowserSession && previous?.workspaceId === ws.id && previous.pendingChromeGrouping === true &&
+          previous.windowId === tab.windowId);
     })
       .sort((a, b) => a.index - b.index || a.id! - b.id!);
 
@@ -46,7 +48,7 @@ export function restoreWorkspaceTabs(
     // Reserve unchanged IDs before matching duplicate URLs by browser order.
     for (const previous of saved) {
       const match = candidates.find(tab => !used.has(tab.id!) && tab.id === previous.tabId &&
-        tab.windowId === previous.windowId && (sameBrowserSession || sameUrl(tab, previous)));
+        (sameBrowserSession || (tab.windowId === previous.windowId && sameUrl(tab, previous))));
       if (match) { matches.set(previous.tabId, match); used.add(match.id!); }
     }
     for (const previous of [...saved].sort((a, b) => a.order - b.order || a.tabId - b.tabId)) {

@@ -476,3 +476,12 @@ test('completed internal movement cannot hide a subsequent manual ungroup of tha
   await updated({ id: 1, windowId: 1, index: 7, groupId: -1, url: 'https://page.test/' }, { groupId: -1 });
   assert.equal(h.state.tabs[1].workspaceId, null);
 });
+
+test('native ungroup directly after completed grouping wins over delayed internal events', async () => {
+  const { h, updated } = setup();
+  await h.message({ type: 'CREATE_CHILD_TAB', parentTabId: 1 });
+  await updated({ id: 10, windowId: 1, index: 8, groupId: -1, url: 'https://child.test/' }, { groupId: -1 });
+  assert.equal(h.state.tabs[10].workspaceId, null);
+  assert.equal(h.state.tabs[10].parentTabId, null);
+  assert.equal(h.state.tabs[1].workspaceId, 'ws');
+});

@@ -8,7 +8,7 @@ const MAX_BYTES = 3 * 1024 * 1024;
 const LIVE_RESERVE = 1024 * 1024;
 export type SnapshotReason = 'manual' | 'scheduled' | 'startup' | 'before-change';
 export type SnapshotData = Pick<AppState,
-  'workspaces' | 'tabs' | 'widgets' | 'archives' | 'panelOrder' | 'domainTagging' | 'recentTagEmojis'>;
+  'workspaces' | 'tabs' | 'ungroupedRecoveryTabs' | 'widgets' | 'archives' | 'panelOrder' | 'domainTagging' | 'recentTagEmojis'>;
 export interface Snapshot {
   id: string;
   createdAt: number;
@@ -42,19 +42,21 @@ export function snapshotData(state: AppState): SnapshotData {
     workspaces: state.workspaces.map(ws => ({ ...ws,
       recoveryTabs: ws.recoveryTabs?.map(savedTab) })),
     tabs: Object.fromEntries(Object.entries(state.tabs).map(([id, tab]) => [id, savedTab(tab)])),
+    ungroupedRecoveryTabs: state.ungroupedRecoveryTabs?.map(savedTab),
     widgets: state.widgets, archives: state.archives, panelOrder: state.panelOrder,
     domainTagging: state.domainTagging, recentTagEmojis: state.recentTagEmojis,
   });
 }
 export function snapshotTabs(data: SnapshotData, workspaceId: string | null): TabNode[] {
-  const pending = data.workspaces.find(ws => ws.id === workspaceId)?.recoveryTabs ?? [];
+  const pending = (workspaceId === null ? data.ungroupedRecoveryTabs
+    : data.workspaces.find(ws => ws.id === workspaceId)?.recoveryTabs) ?? [];
   return [...new Map([...pending, ...Object.values(data.tabs).filter(t => t.workspaceId === workspaceId)]
     .map(tab => [tab.tabId, tab])).values()];
 }
 export function snapshotSummary(snapshot: Snapshot): SnapshotSummary {
   const { data, ...summary } = snapshot;
   return { ...summary, workspaceCount: data.workspaces.length,
-    tabCount: Object.keys(data.tabs).length + data.workspaces.reduce((n, ws) => n +
+    tabCount: Object.keys(data.tabs).length + (data.ungroupedRecoveryTabs?.length ?? 0) + data.workspaces.reduce((n, ws) => n +
       (ws.recoveryTabs ?? []).filter(tab => !data.tabs[tab.tabId]).length, 0),
     todoCount: data.workspaces.reduce((n, ws) => n + ws.todos.length, 0),
     dividerCount: data.workspaces.reduce((n, ws) => n + ws.dividers.length, 0) };
@@ -102,7 +104,7 @@ export class SnapshotStore {
     return this.serialized(async () => {
       try {
         const store = await this.read();
-        const nonempty = data.workspaces.length || Object.keys(data.tabs).length || data.archives.length || data.widgets.length;
+        const nonempty = data.workspaces.length || Object.keys(data.tabs).length || data.ungroupedRecoveryTabs?.length || data.archives.length || data.widgets.length;
         if (!nonempty && reason !== 'manual') return null;
         if (reason !== 'manual' && store.snapshots[0] &&
           new Date(store.snapshots[0].createdAt).toDateString() === new Date(now).toDateString() &&

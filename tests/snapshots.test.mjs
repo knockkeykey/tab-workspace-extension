@@ -72,3 +72,15 @@ test('corrupt snapshot history is preserved and cannot be silently replaced',asy
  const before=copy(db.data),repo=new api.SnapshotStore(db);
  await assert.rejects(repo.capture(fixture(),'manual','新建'),/无法读取/);assert.deepEqual(db.data,before);
 });
+
+test('pending ungrouped records are snapshotted, counted and recoverable without live tabs', async () => {
+  const db = storage(), repo = new api.SnapshotStore(db), s = api.initial();
+  s.ungroupedRecoveryTabs = [{ tabId: -1, workspaceId: null, windowId: 1, url: 'https://pending.test/',
+    title: '固定的未分组页面', positionPinned: true, parentTabId: null, order: 1 }];
+  const summary = await repo.capture(s, 'startup', '重启前');
+  assert.equal(summary.tabCount, 1);
+  const snap = await repo.get(summary.id);
+  assert.equal(api.snapshotTabs(snap.data, null)[0].positionPinned, true);
+  s.ungroupedRecoveryTabs[0].title = '已修改';
+  assert.equal(snap.data.ungroupedRecoveryTabs[0].title, '固定的未分组页面');
+});

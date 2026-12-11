@@ -49,7 +49,7 @@ function setup({ failRemove = false, failActivate = false, failQuery = false, ev
       },
       query: async ({ windowId }) => {
         if (failQuery) throw new Error('query refused');
-        return [...live.values()].filter(tab => tab.windowId === windowId).map(tab => ({ ...tab }));
+        return [...live.values()].filter(tab => windowId === undefined || tab.windowId === windowId).map(tab => ({ ...tab }));
       },
       update: async id => {
         calls.push(['activate', id]);

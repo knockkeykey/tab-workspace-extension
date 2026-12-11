@@ -159,13 +159,17 @@ export function migrateSettings(saved: Partial<Settings>): Settings {
 
 export async function loadAppState(): Promise<AppState> {
   const res = await chrome.storage.local.get(STORAGE_KEY);
-  const saved = res[STORAGE_KEY] as Partial<AppState> | undefined;
-  if (!saved) return createInitialState();
+  if (res[STORAGE_KEY] === undefined) return createInitialState();
+  if (!res[STORAGE_KEY] || typeof res[STORAGE_KEY] !== 'object' || Array.isArray(res[STORAGE_KEY])) {
+    throw new Error('无法读取已保存的 TabSpace 数据，原数据未改动。');
+  }
+  const saved = res[STORAGE_KEY] as Partial<AppState>;
 
   const workspaces = Array.isArray(saved.workspaces)
     ? saved.workspaces.map((w) => ({
         ...w,
         windowId: typeof w.windowId === 'number' ? w.windowId : null,
+        todos: Array.isArray(w.todos) ? w.todos : [],
         dividers: Array.isArray(w.dividers) ? w.dividers : [],
         rootOrder: Array.isArray(w.rootOrder) ? w.rootOrder : [],
       }))
@@ -185,6 +189,7 @@ export async function loadAppState(): Promise<AppState> {
     widgets,
     panelOrder,
     tabs: saved.tabs && typeof saved.tabs === 'object' ? saved.tabs : {},
+    ungroupedRecoveryTabs: Array.isArray(saved.ungroupedRecoveryTabs) ? saved.ungroupedRecoveryTabs : undefined,
     windows: [],
     archives: Array.isArray(saved.archives) ? saved.archives : [],
     settings: migrateSettings(saved.settings ?? {}),
@@ -200,6 +205,7 @@ export function saveAppState(state: AppState): Promise<void> {
   // Capture now, then write in call order. A delayed older browser event must
   // never finish after a newer close/move and put the old layout back on disk.
   const snapshot = JSON.parse(JSON.stringify(state)) as AppState;
+  delete snapshot.persistenceError;
   const write = pendingSave.then(() => chrome.storage.local.set({ [STORAGE_KEY]: snapshot }));
   pendingSave = write.catch(() => {});
   return write;

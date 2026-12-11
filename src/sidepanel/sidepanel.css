@@ -647,6 +647,10 @@
   --row-bg-left: max(0px, calc(var(--tree-toggle-center) - var(--tree-indent, 16px) + 4.5px));
 }
 
+.tab-row.is-drag-source {
+  opacity: 0.55;
+}
+
 .tab-row::after {
   content: "";
   position: absolute;

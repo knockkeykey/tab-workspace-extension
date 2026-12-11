@@ -642,6 +642,7 @@ export const TabTree: React.FC<TabTreeProps> = ({
             isSecondaryActive ? 'is-window-active' : '',
             isSounding ? 'is-audible' : '',
             node.discarded ? 'is-discarded' : '',
+            draggedTabId === node.tabId ? 'is-drag-source' : '',
             isLocated ? 'locate-pulse' : '',
             isNestOver ? 'drag-over-tab' : '',
             isEditingTag || isMenuOpen ? 'has-popover' : '',

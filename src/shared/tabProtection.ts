@@ -23,6 +23,7 @@ export function tabProtectionError(state: AppState, msg: RuntimeMessage): string
   switch (msg.type) {
     case 'CLOSE_TAB':
     case 'MOVE_TAB':
+    case 'MOVE_TAB_TO_NEW_WINDOW':
     case 'CREATE_WORKSPACE_WITH_TAB':
       blocked = locked.has(msg.tabId);
       break;

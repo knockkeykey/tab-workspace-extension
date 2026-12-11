@@ -144,6 +144,7 @@ export interface Workspace {
   rootOrder: WorkspaceRootEntry[];
   // Tabs awaiting browser session restoration; kept out of the live tab list.
   recoveryTabs?: TabNode[];
+  archiveRestore?: { archiveId: string; tabIds: string[]; deleteAfter: boolean };
   createdAt: number;
   updatedAt: number;
 }
@@ -152,6 +153,8 @@ export interface TabNode {
   tabId: number;
   windowId: number;
   workspaceId: string | null; // null => ungrouped
+  pendingChromeGrouping?: boolean;
+  workspaceRecoveryUnmatched?: boolean;
   parentTabId: number | null;
   createdFrom?: { tabId: number; title: string }; // creation source, independent of tree hierarchy
   order: number;
@@ -182,6 +185,8 @@ export interface ArchivedTabSnapshot {
   favIconUrl?: string;
   tag: TagBadge | null;
   tagEmoji?: string | null;
+  positionPinned?: boolean;
+  collapsed?: boolean;
 }
 
 export interface ArchivedDividerSnapshot {
@@ -277,6 +282,10 @@ export interface AppState {
   widgets: PanelWidget[];
   panelOrder: PanelItemRef[];
   tabs: Record<number, TabNode>;
+  /** Ungrouped layout records awaiting native or explicit restoration. */
+  ungroupedRecoveryTabs?: TabNode[];
+  /** Runtime only; a failed write must remain visible until a successful save. */
+  persistenceError?: string;
   windows?: WindowInfo[];
   archives: ArchivedWorkspace[];
   settings: Settings;
@@ -300,6 +309,8 @@ export type RuntimeMessage =
   | { type: 'CONFIGURE_SNAPSHOTS'; intervalMinutes: number }
   | { type: 'RESTORE_SNAPSHOT'; snapshotId: string; workspaceIds: string[]; includeUngrouped?: boolean; includeExtras?: boolean; windowId?: number }
   | { type: 'RECOVER_WORKSPACE_TABS'; workspaceId?: string }
+  | { type: 'RECOVER_UNGROUPED_TABS' }
+  | { type: 'RETRY_SAVE' }
   | { type: 'UNDO' | 'REDO' }
   | { type: 'CREATE_WORKSPACE_WITH_TAB'; tabId: number; windowId?: number }
   | { type: 'CREATE_WORKSPACE'; name?: string; color?: WorkspaceColorId; windowId?: number }
@@ -409,6 +420,11 @@ export type RuntimeMessage =
   | { type: 'SET_TAB_EMOJI'; tabId: number; emoji: string | null }
   | { type: 'SET_DOMAIN_TAG'; host: string; tag: TagBadge | null }
   | {
+      type: 'MOVE_TAB_TO_NEW_WINDOW';
+      tabId: number;
+      bounds: { left: number; top: number; width?: number; height?: number };
+    }
+  | {
       type: 'MOVE_TAB';
       tabId: number;
       targetWorkspaceId: string | null;
@@ -429,7 +445,7 @@ export type RuntimeMessage =
     }
   | { type: 'QUICK_ORGANIZE_WORKSPACE'; workspaceId: string; mode?: WorkspaceOrganizeMode }
   | { type: 'PREVIEW_WORKSPACE_CLEANUP'; workspaceId: string }
-  | { type: 'EXECUTE_WORKSPACE_CLEANUP'; workspaceId: string; tabIds: number[] }
+  | { type: 'EXECUTE_WORKSPACE_CLEANUP'; workspaceId: string; tabIds: number[]; expectedUrls?: Record<number, string> }
   | { type: 'PREVIEW_AI_ORGANIZE_WORKSPACE'; workspaceId: string }
   | { type: 'APPLY_AI_ORGANIZE_WORKSPACE'; workspaceId: string; sections: AiOrganizeSection[] }
   | { type: 'TEST_DEEPSEEK_CONNECTION'; apiKey: string }

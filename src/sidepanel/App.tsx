@@ -1,3 +1,4 @@
+import { StorageNotice } from '../shared/StorageNotice';
 import { positionLockedTabIds } from '../shared/tabProtection';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,7 +22,7 @@ import {
 } from 'lucide-react';
 import { Collapsible } from '../shared/Collapsible';
 import { useFlipList, usePresence } from '../shared/motion';
-import { fetchAppState, sendMessage, subscribeEvents } from '../shared/runtime';
+import { fetchAppState, isMockRuntimeActive, sendMessage, subscribeEvents } from '../shared/runtime';
 import { getEffectiveTag } from '../shared/tagEngine';
 import type { SmartOrganizeGroup } from '../shared/smartOrganize';
 import { SmartOrganizeDialog } from './components/SmartOrganizeDialog';
@@ -50,6 +51,7 @@ import { QuickLinksWidget } from './components/QuickLinksWidget';
 import { TabTree } from './components/TabTree';
 import { WorkspaceCard } from './components/WorkspaceCard';
 import { PANEL_ITEM_MIME, parsePanelItem, serializePanelItem } from './components/WidgetCard';
+import { beginTabPointerDrag, tabWindowBounds } from './tabPointerDrag';
 import './sidepanel.css';
 
 function toChineseNumeral(n: number): string {
@@ -127,6 +129,8 @@ export const App: React.FC<SidePanelAppProps> = ({
   const [smartBusy, setSmartBusy] = useState(false);
   const smartLock = useRef(false);
   const [draggedTabId, setDraggedTabId] = useState<number | null>(null);
+  const tabPointerDrag = useRef<(() => void) | null>(null);
+  const suppressDragClick = useRef(false);
   const [quickDropVisible, setQuickDropVisible] = useState(false);
   const [draggedDivider, setDraggedDivider] = useState<{
     workspaceId: string;
@@ -316,6 +320,34 @@ export const App: React.FC<SidePanelAppProps> = ({
   const clearTabDrag = () => {
     setDraggedTabId(null);
     setQuickDropVisible(false);
+  };
+
+  useEffect(() => () => tabPointerDrag.current?.(), []);
+
+  const handleTabPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary || e.button !== 0 || e.pointerType !== 'mouse') return;
+    tabPointerDrag.current?.();
+    suppressDragClick.current = false;
+    if (demoMode || staticState || isMockRuntimeActive() || !(e.target instanceof Element)) return;
+
+    const row = e.target.closest<HTMLElement>('.tab-row[draggable="true"]');
+    if (!row || e.target.closest('button, input, textarea, select, a, [contenteditable]')) return;
+    const tabId = Number(row.id.slice('tab-row-'.length));
+    tabPointerDrag.current = beginTabPointerDrag(e.nativeEvent, row, e.currentTarget, contentRef.current,
+      () => { suppressDragClick.current = true; },
+      point => {
+        tabPointerDrag.current = null;
+        clearTabDrag();
+        if (!point) return;
+        void sendMessage<{ ok: boolean; error?: string }>({
+          type: 'MOVE_TAB_TO_NEW_WINDOW', tabId, bounds: tabWindowBounds(point),
+        })
+          .then(result => {
+            if (!result?.ok) showToast(result?.error || '无法将标签页移到新窗口，请重试');
+          })
+          .catch(() => showToast('无法将标签页移到新窗口，请重试'));
+      },
+    );
   };
 
   useEffect(() => {
@@ -1172,7 +1204,16 @@ export const App: React.FC<SidePanelAppProps> = ({
   }
 
   return (
-    <div className={`sp-shell ${embedded ? 'is-embedded' : ''}`}>
+    <div
+      className={`sp-shell ${embedded ? 'is-embedded' : ''}`}
+      onPointerDown={handleTabPointerDown}
+      onClickCapture={e => {
+        if (!suppressDragClick.current || e.detail === 0) return;
+        suppressDragClick.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
       <header className="sp-header">
         <div className="sp-header-row" ref={toolbarLayoutRef}>
           <div className="sp-search-bar" title="搜索标签页、链接、标签或工作区 (⌘K)">
@@ -1361,6 +1402,7 @@ export const App: React.FC<SidePanelAppProps> = ({
 
       <div className="sp-body-row">
         <main className="sp-content" ref={contentRef}>
+          {!staticState && <StorageNotice />}
         {!isSearching && state && panelItems.length === 0 && scopedUngroupedTabs.length === 0 && (
           <div className="ws-empty" style={{ paddingTop: 28 }}>
             暂无工作区或小组件，点击右上角「+」新建，或直接拖入标签页

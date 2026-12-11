@@ -36,6 +36,8 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
   let nextGroup = 8;
   let failCreate = false;
   let failGroup = false;
+  let refusedCloseIds = [];
+  let refuseNextCrossWindowMoveAfter;
   let focusedWindowId = 1;
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const event = async (name, ...args) => { if (listeners[name]) await listeners[name](...copy(args)); };
@@ -99,6 +101,7 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
       },
       remove: async (ids) => {
         for (const id of Array.isArray(ids) ? ids : [ids]) {
+          if (refusedCloseIds.includes(id)) throw new Error('closure refused');
           const tab = live.get(id);
           if (!tab) throw new Error('missing tab');
           recent.unshift({ ...copy(tab), sessionId: `session-${nextId++}` });
@@ -119,15 +122,21 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
       },
       ungroup: async (ids) => { for (const id of Array.isArray(ids) ? ids : [ids]) if (live.has(id)) live.get(id).groupId = -1; },
       move: async (ids, props) => {
-        const moving = (Array.isArray(ids) ? ids : [ids]).map((id) => live.get(id));
+        let moving = (Array.isArray(ids) ? ids : [ids]).map((id) => live.get(id));
         if (moving.some((tab) => !tab)) throw new Error('missing tab');
         const targetWindow = props.windowId ?? moving[0].windowId;
+        const partial = refuseNextCrossWindowMoveAfter !== undefined && moving.some(tab => tab.windowId !== targetWindow);
+        if (partial) {
+          moving = moving.slice(0, refuseNextCrossWindowMoveAfter);
+          refuseNextCrossWindowMoveAfter = undefined;
+        }
         const others = byWindow(targetWindow).filter((tab) => !moving.includes(tab));
         const index = props.index < 0 ? others.length : Math.min(props.index, others.length);
         for (const tab of moving) { if (tab.windowId !== targetWindow) tab.groupId = -1; tab.windowId = targetWindow; }
         others.splice(index, 0, ...moving);
         others.forEach((tab, i) => { tab.index = i; });
         calls.push(['move', moving.map((tab) => tab.id), props]);
+        if (partial) throw new Error('partial move refused');
         return copy(moving);
       },
     },
@@ -166,7 +175,10 @@ function setup({ sessions = true, lateClose = false, loadingRestore = false, res
   state.workspaces[0].rootOrder = [{ kind: 'tab', tabId: 1 }];
   h.setState(state);
   sessionStorage.tabspace_layout_session = true;
-  return { h, live, wins, calls, sessionStorage, event, chrome, failCreation: () => { failCreate = true; }, failGrouping: () => { failGroup = true; },
+  return { h, live, wins, calls, sessionStorage, event, chrome,
+    refuseClosing: ids => { refusedCloseIds = ids; },
+    refuseMoveAfter: count => { refuseNextCrossWindowMoveAfter = count; },
+    failCreation: () => { failCreate = true; }, failGrouping: () => { failGroup = true; },
     allowGrouping: () => { failGroup = false; },
     flush: async () => { for (const notify of pendingEvents.splice(0)) await notify(); } };
 }
@@ -633,4 +645,138 @@ test('closing one of multiple windows archives an image-only workspace', async (
   await event('windows.onRemoved', 1);
   assert.equal(h.state.workspaces.some(workspace => workspace.id === 'ws'), false);
   assert.deepEqual(plain(h.state.archives.find(archive => archive.name === '工作').stashedImages), images);
+});
+
+for (const closing of ['workspace archive', 'subtree close']) for (const lateClose of [false, true]) {
+  test(`partial ${closing} leaves recoverable data and no phantom tabs (lateClose=${lateClose})`, async () => {
+    const env = setup({ lateClose });
+    const { h, live } = env;
+    env.refuseClosing([2]);
+    const action = closing === 'workspace archive'
+      ? { type: 'ARCHIVE_WORKSPACE', workspaceId: 'ws' }
+      : { type: 'CLOSE_TAB', tabId: 1, includeSubtree: true };
+    const result = await h.message(action);
+    await env.flush();
+    assert.equal(result.ok, false);
+    assert.deepEqual([...live.keys()], [2, 3]);
+    assert.deepEqual(Object.keys(h.state.tabs), ['2', '3']);
+    assert.equal(h.state.tabs[2].workspaceId, 'ws');
+    assert.equal(h.state.archives.length, 0);
+    if (closing === 'workspace archive') {
+      const ws = h.state.workspaces.find(ws => ws.id === 'ws');
+      assert.deepEqual(plain(ws.recoveryTabs.map(tab => tab.tabId)), [1]);
+      assert.equal(h.state.tabs[2].parentTabId, 1);
+      env.refuseClosing([]);
+      assert.equal((await h.message(action)).ok, true);
+      assert.equal(h.state.archives.length, 1);
+      const archive = h.state.archives[0];
+      assert.deepEqual(plain(archive.tabs.map(tab => tab.url)), ['https://example.test/1', 'https://example.test/2']);
+      assert.equal(archive.tabs[1].parentId, archive.tabs[0].id);
+    } else {
+      assert.equal(h.state.tabs[2].parentTabId, null);
+      assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+      const restored = Object.values(h.state.tabs).find(tab => tab.url === 'https://example.test/1');
+      assert.ok(restored);
+      assert.equal(h.state.tabs[2].parentTabId, restored.tabId);
+    }
+    assert.equal(live.has(3), true);
+  });
+}
+
+for (const type of ['MOVE_TAB', 'MOVE_WORKSPACE_TO_WINDOW']) {
+  const move = type === 'MOVE_TAB'
+    ? { type, tabId: 1, targetWorkspaceId: 'other', targetParentTabId: null }
+    : { type, workspaceId: 'ws', targetWindowId: 2 };
+  test(`cross-window ${type} moves exactly one subtree and round-trips through undo and redo`, async () => {
+    const { h, live } = setup();
+    for (const action of [move, { type: 'UNDO' }, { type: 'REDO' }]) {
+      const result = await h.message(action);
+      assert.equal(result.ok, true, result.error);
+      const window = action.type === 'UNDO' ? 1 : 2;
+      const owner = type === 'MOVE_TAB' && window === 2 ? 'other' : 'ws';
+      assert.deepEqual([...live.keys()], [1, 2, 3]);
+      assert.deepEqual([1, 2].map(id => [h.state.tabs[id].workspaceId, h.state.tabs[id].windowId, live.get(id).windowId]),
+        [[owner, window, window], [owner, window, window]]);
+      assert.equal(h.state.tabs[2].parentTabId, 1);
+      assert.equal(live.get(1).groupId, live.get(2).groupId);
+      assert.equal(live.get(3).windowId, 1);
+    }
+  });
+
+  test(`cross-window ${type} rolls back a partially moved subtree and leaves it retryable`, async () => {
+    const env = setup();
+    env.refuseMoveAfter(1);
+    const result = await env.h.message(move);
+    assert.equal(result.ok, false);
+    assert.deepEqual([...env.live.values()].map(tab => [tab.id, tab.windowId, tab.groupId]), [[1, 1, 7], [2, 1, 7], [3, 1, -1]]);
+    assert.equal(env.h.state.tabs[1].workspaceId, 'ws');
+    assert.equal(env.h.state.tabs[2].parentTabId, 1);
+    assert.equal((await env.h.message(move)).ok, true);
+    assert.deepEqual([1, 2, 3].map(id => env.live.get(id).windowId), [2, 2, 1]);
+  });
+}
+
+test('dissolving a workspace without closing leaves pending-only tabs available in the archive and supports undo', async () => {
+  const { h, live } = setup();
+  h.state.workspaces[0].recoveryTabs = [{ ...h.state.tabs[1], tabId: -1, url: 'https://pending.test/' }];
+  assert.equal((await h.message({ type: 'DELETE_WORKSPACE', workspaceId: 'ws', closeTabs: false })).ok, true);
+  assert.equal(h.state.archives[0].tabs[0].url, 'https://pending.test/');
+  assert.equal(live.size, 3);
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  assert.equal(h.state.workspaces.find(ws => ws.id === 'ws').recoveryTabs[0].url, 'https://pending.test/');
+  assert.equal(h.state.archives.length, 0);
+  assert.equal(live.size, 3);
+});
+
+test('failed Chrome session lookup cannot mistake a normal same-URL visit for native reopening', async () => {
+  const env = setup();
+  const { h, chrome, live } = env;
+  const originalUrl = h.state.tabs[1].url;
+  await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+  chrome.sessions.getRecentlyClosed = async () => { throw new Error('sessions unavailable'); };
+  const visiting = await chrome.tabs.create({ windowId: 1, url: originalUrl });
+  assert.equal(h.state.tabs[visiting.id].workspaceId, null);
+  assert.equal(h.state.tabs[2].parentTabId, null);
+  assert.equal(live.size, 3);
+});
+
+test('native ungroup of a parent promotes its children in the source without crossing a divider', async () => {
+  const env = setup();
+  const { h, live } = env;
+  h.state.workspaces[0].dividers = [{ id: 'line', label: '分类' }];
+  h.state.workspaces[0].rootOrder.push({ kind: 'divider', id: 'line' });
+  live.get(1).groupId = -1;
+  await env.event('tabs.onUpdated', 1, { groupId: -1 }, live.get(1));
+  assert.equal(h.state.tabs[1].workspaceId, null);
+  assert.equal(h.state.tabs[2].workspaceId, 'ws');
+  assert.equal(h.state.tabs[2].parentTabId, null);
+  assert.deepEqual(plain(h.state.workspaces[0].rootOrder),
+    [{ kind: 'tab', tabId: 2 }, { kind: 'divider', id: 'line' }]);
+  assert.equal(live.size, 3);
+});
+
+test('a saturated session list does not assign evicted closed layouts to ordinary visits', async () => {
+  const { h, chrome } = setup();
+  const originalUrl = h.state.tabs[1].url;
+  await h.message({ type: 'CLOSE_TAB', tabId: 1 });
+  chrome.sessions.MAX_SESSION_RESULTS = 2;
+  chrome.sessions.getRecentlyClosed = async () => [{ tab: { sessionId: 'new1' } }, { window: { sessionId: 'new2' } }];
+  const visiting = await chrome.tabs.create({ windowId: 1, url: originalUrl });
+  assert.equal(h.state.tabs[visiting.id].workspaceId, null);
+  assert.equal(h.state.tabs[2].parentTabId, null);
+});
+
+test('partial dissolve with closure retains the surviving tabs and supports undo', async () => {
+  const { h, refuseClosing, live, flush } = setup({ lateClose: true });
+  refuseClosing([2]);
+  const result = await h.message({ type: 'DELETE_WORKSPACE', workspaceId: 'ws', closeTabs: true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(Object.keys(h.state.tabs), ['2', '3']);
+  assert.equal(h.state.tabs[2].parentTabId, null);
+  await flush();
+  assert.equal((await h.message({ type: 'UNDO' })).ok, true);
+  const parent = Object.values(h.state.tabs).find(tab => tab.url === 'https://example.test/1');
+  assert.ok(parent);
+  assert.equal(h.state.tabs[2].parentTabId, parent.tabId);
+  assert.equal(live.size, 3);
 });

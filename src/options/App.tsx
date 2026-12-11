@@ -1,3 +1,4 @@
+import { StorageNotice } from '../shared/StorageNotice';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { fetchAppState, sendMessage } from '../shared/runtime';
 import { collectStashedImages, deleteImageBlobs, exportImageBackup, prepareImageBackup } from '../shared/imageStash';
+import { isStateBackup } from '../shared/stateBackup';
 import { DEFAULT_SMART_GROUP_RULES, DEFAULT_TAG_RULES } from '../shared/tagEngine';
 import { applyTheme } from '../shared/theme';
 import type { AppState, Settings, SmartGroupRule, TagRule, TagTone, ThemeMode } from '../shared/types';
@@ -351,8 +353,9 @@ export const App: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
-      const prepared = await prepareImageBackup(JSON.parse(text));
+      const backup: unknown = JSON.parse(await file.text());
+      if (!isStateBackup(backup)) throw new Error('无效的备份文件');
+      const prepared = await prepareImageBackup(backup);
       await editor.current?.flush();
       const res = await sendMessage<{ ok: boolean; error?: string }>({ type: 'IMPORT_STATE', payload: prepared.payload });
       if (res?.ok) {
@@ -393,6 +396,7 @@ export const App: React.FC = () => {
   return (
     <div className="opt-shell" onBlurCapture={() => editor.current?.breakGroup()}>
       <div className="opt-container">
+        <StorageNotice />
         <header className="opt-header">
           <div>
             <h1 className="opt-title">TabSpace 设置</h1>

@@ -25,6 +25,8 @@ function setup({ refuseMove = false, refuseDelete = false } = {}) {
     storage: { local: { get: async () => ({}), set: async () => {} } },
     tabs: { ...api, onCreated: event, onUpdated: event, onRemoved: event,
       onActivated: event, onMoved: event, onAttached: event, onDetached: event,
+      query: async () => Object.values(context.harness.state.tabs).filter(tab => !removed.includes(tab.tabId))
+        .map(tab => ({ id: tab.tabId, windowId: tab.windowId })),
       remove: async (ids) => {
         if (refuseDelete) throw new Error('Cannot close tabs');
         removed.push(...ids);
