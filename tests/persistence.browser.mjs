@@ -9,7 +9,11 @@ import { launchExtension, until } from './helpers/chromeExtension.mjs';
 
 const executable = process.argv[2];
 assert.ok(executable, 'Provide a Chrome for Testing or Chromium executable');
+const launchArgs = JSON.parse(process.env.TABSPACE_BROWSER_ARGS || '[]');
+assert.ok(Array.isArray(launchArgs) && launchArgs.every(arg => typeof arg === 'string'), 'TABSPACE_BROWSER_ARGS must be a JSON string array');
 const extensionRecovery = process.argv.includes('--extension-recovery');
+const restartOnly = process.argv.includes('--restart-only');
+const restartComplete = new Error('restart-only complete');
 const temp = await mkdtemp(join(tmpdir(), 'tabspace-persistence-'));
 const profile = join(temp, 'original');
 const freshProfile = join(temp, 'fresh');
@@ -39,7 +43,9 @@ const textIn = (page, selector, contents) => page.run((sel, txt) =>
   document.querySelector(sel)?.textContent.includes(txt), selector, contents);
 
 async function launch(directory, restore = false) {
-  browser = await launchExtension(executable, directory, restore ? ['--restore-last-session'] : []);
+  browser = await launchExtension(executable, directory, [...launchArgs, ...(restore ? ['--restore-last-session'] : [])],
+    { headless: process.env.TABSPACE_HEADED !== '1' });
+  console.log('Browser:', JSON.stringify(await browser.cdp('Browser.getVersion')));
   panel = await browser.page('sidepanel.html');
   await state();
 }
@@ -214,13 +220,20 @@ try {
   });
   await ok('CREATE_SNAPSHOT');
 
-  await browser.close();
+  await browser.close({ shutdownTimeout: Number(process.env.TABSPACE_SHUTDOWN_TIMEOUT || 3000),
+    terminateGracefully: process.env.TABSPACE_TERMINATE_GRACEFULLY === '1' });
   browser = undefined;
   if (extensionRecovery) {
     // Drop native session files in this temporary profile while preserving extension storage.
     await rm(join(profile, 'Default', 'Sessions'), { recursive: true, force: true });
   }
   await launch(profile, !extensionRecovery);
+  const launched = await state();
+  const nativeSessionRestored = nodeAt(launched, url('child')).length > 0;
+  console.log('After full relaunch:', JSON.stringify({
+    childAlreadyPresent: nodeAt(launched, url('child')).length,
+    pendingWorkspaces: launched.workspaces.map(ws => [ws.name, ws.recoveryTabs?.length || 0]),
+  }));
   if (extensionRecovery) {
     const pending = await state();
     assert.equal(nodeAt(pending, url('child')).length, 0, 'browser did not restore the pages itself');
@@ -229,14 +242,12 @@ try {
   }
   await until(async () => nodeAt(await state(), url('child')).length === 1,
     extensionRecovery ? 'automatic TabSpace recovery' : 'native Chrome session restore',
-    extensionRecovery ? 100_000 : 10_000).catch(async error => {
-    if (extensionRecovery) {
+    Number(process.env.TABSPACE_RESTORE_TIMEOUT || (extensionRecovery ? 100_000 : 10_000))).catch(async error => {
       console.error(await panel.run(async () => ({
         alarms: await chrome.alarms.getAll(),
         recovery: await chrome.storage.session.get('tabspace_startup_recovery_v1'),
         tabs: (await chrome.tabs.query({})).map(tab => [tab.windowId, tab.url, tab.status, tab.groupId]),
       })));
-    }
     throw error;
   });
   const after = await verifyTree(target.id, divider.id, ['anchor', 'root', 'child']);
@@ -261,15 +272,35 @@ try {
     assert.equal((await ok('RECOVER_UNGROUPED_TABS')).restored, 0);
     console.log('PASS relaunch without native session restore: TabSpace automatically reconstructs workspaces and manually recovers ungrouped tabs');
   } else {
-    const looseAfter = nodeAt(restarted, url('loose'));
+    const usedRecoveryFallback = !nativeSessionRestored && process.env.TABSPACE_ALLOW_RECOVERY_FALLBACK === '1';
+    if (usedRecoveryFallback) {
+      const waiting = await state();
+      assert.equal(nodeAt(waiting, url('loose')).length, 0);
+      assert.equal(waiting.ungroupedRecoveryTabs.filter(tab => tab.url === url('loose')).length, 2,
+        'unrestored loose pages remain durable pending records');
+      await ok('RECOVER_UNGROUPED_TABS');
+      assert.equal((await ok('RECOVER_UNGROUPED_TABS')).restored, 0, 'repeat recovery opens no duplicates');
+      console.log('RESTORE_FALLBACK: browser did not restore its session; TabSpace restored workspaces and explicitly recovered loose tabs');
+    }
+    const looseAfter = nodeAt(await disk(), url('loose'));
     assert.equal(looseAfter.length, 2);
-    const originalLoose = looseAfter.find(tab => tab.windowId === after.workspace.windowId);
-    const secondLoose = looseAfter.find(tab => tab.windowId === wsById(restarted, other.id).windowId);
-    assert.deepEqual([originalLoose.workspaceId, originalLoose.positionPinned, originalLoose.manualTag.label],
-      [null, true, 'Ungrouped']);
-    assert.deepEqual([secondLoose.workspaceId, Boolean(secondLoose.positionPinned), secondLoose.manualTag.label],
-      [null, false, 'Other window tag']);
+    const originalLoose = usedRecoveryFallback ? looseAfter.find(tab => tab.manualTag?.label === 'Ungrouped')
+      : looseAfter.find(tab => tab.windowId === after.workspace.windowId);
+    const secondLoose = usedRecoveryFallback ? looseAfter.find(tab => tab.manualTag?.label === 'Other window tag')
+      : looseAfter.find(tab => tab.windowId === wsById(restarted, other.id).windowId);
+    if (usedRecoveryFallback) {
+      // Without native window restoration these records deliberately require
+      // manual recovery; their previous window assignment is unconfirmed.
+      assert.deepEqual(looseAfter.map(tab => [tab.workspaceId, Boolean(tab.positionPinned), tab.manualTag.label]).sort(),
+        [[null, false, 'Other window tag'], [null, true, 'Ungrouped']].sort());
+    } else {
+      assert.deepEqual([originalLoose.workspaceId, originalLoose.positionPinned, originalLoose.manualTag.label],
+        [null, true, 'Ungrouped']);
+      assert.deepEqual([secondLoose.workspaceId, Boolean(secondLoose.positionPinned), secondLoose.manualTag.label],
+        [null, false, 'Other window tag']);
+    }
     console.log('PASS full Chrome relaunch preserves native groups, divider slots, pins, tags and ancillary data');
+    if (restartOnly) throw restartComplete;
 
     let options = await browser.page('options.html');
     const archivePage = await browser.page('archive.html');
@@ -418,8 +449,11 @@ try {
     assert.equal(withCopy.widgets.length, restoredState.widgets.length);
     console.log('PASS snapshot UI previews tree data and restores only the selected copy');
   }
+} catch (error) {
+  if (error !== restartComplete) throw error;
 } finally {
   await browser?.close({ graceful: false });
   await new Promise(resolve => server.close(resolve));
-  await rm(temp, { recursive: true, force: true });
+  if (process.env.TABSPACE_KEEP_PROFILE === '1') console.log('Retained test profile:', temp);
+  else await rm(temp, { recursive: true, force: true });
 }

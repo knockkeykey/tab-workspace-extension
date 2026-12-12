@@ -695,17 +695,25 @@ export const App: React.FC<SidePanelAppProps> = ({
     }
   };
 
-  const handleCreateUngroupedTab = async (targetWindowId = effectiveActionWindowId) => {
-    setAddMenuOpen(false);
-    setSearchQuery('');
-    setUngroupedCollapsedFor(targetWindowId !== undefined ? String(targetWindowId) : 'default', false);
+  const handleCreateTab = async (workspaceId: string | null, targetWindowId = effectiveActionWindowId) => {
+    if (workspaceId === null) {
+      setAddMenuOpen(false);
+      setSearchQuery('');
+      setUngroupedCollapsedFor(targetWindowId !== undefined ? String(targetWindowId) : 'default', false);
+    }
     try {
-      const result = await sendMessage<{ ok: boolean; tabId?: number }>({
-        type: 'CREATE_WORKSPACE_TAB', workspaceId: null, windowId: targetWindowId,
+      const result = await sendMessage<{ ok: boolean; tabId?: number; error?: string }>({
+        type: 'CREATE_WORKSPACE_TAB', workspaceId, windowId: targetWindowId,
       });
       if (!result?.ok || result.tabId === undefined) {
-        showToast('新建标签页失败，请重试');
+        showToast(result?.error || '新建标签页失败，请重试');
         return;
+      }
+      if (workspaceId !== null) {
+        setSearchQuery('');
+        if (targetWindowId !== undefined && targetWindowId !== viewedWindowId) {
+          setViewScope(targetWindowId === currentWindowId ? 'current' : targetWindowId);
+        }
       }
       // State broadcasts can arrive after the message response; wait for the row.
       setPendingCreatedTabId(result.tabId);
@@ -1029,6 +1037,7 @@ export const App: React.FC<SidePanelAppProps> = ({
           );
         }}
         onDropPanelItem={handleDropPanelItem}
+        onCreateTab={() => void handleCreateTab(entry.ws.id, entry.ws.windowId ?? undefined)}
         hasDeepSeekKey={Boolean(state?.settings.deepseekApiKey?.trim())}
         onOpenAiSettings={() => openExtensionPage('options.html#ai-organize')}
         onShowToast={showToast}
@@ -1145,7 +1154,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               <button
                 className="icon-btn icon-btn-sm"
                 title="在未分组中新建标签页"
-                onClick={() => void handleCreateUngroupedTab(targetWindowId)}
+                onClick={() => void handleCreateTab(null, targetWindowId)}
               >
                 <Plus size={14} />
               </button>
@@ -1301,7 +1310,7 @@ export const App: React.FC<SidePanelAppProps> = ({
               </button>
               {addMenuPresence.mounted && (
                 <div className="popover-menu sp-add-menu" data-presence={addMenuPresence.state}>
-                  <button className="popover-item" onClick={() => void handleCreateUngroupedTab()}>
+                  <button className="popover-item" onClick={() => void handleCreateTab(null)}>
                     <Plus size={13} />
                     <span>新建标签页</span>
                   </button>

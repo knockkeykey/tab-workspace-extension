@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 const source = await readFile(new URL('../src/background/index.ts', import.meta.url), 'utf8');
 const { outputFiles } = await build({
   stdin: { contents: source + `\nglobalThis.harness = {
-    initial: createInitialState, message: handleMessage,
+    initial: createInitialState, message: handleMessage, deduplicate: tryDeduplicateTab,
     get state() { return state; },
     snapshot() { return externalTabReturn.snapshot(); },
     setState(next, saved) {
@@ -20,7 +20,7 @@ const { outputFiles } = await build({
   bundle: true, write: false, platform: 'node', format: 'iife',
 });
 
-function setup({ cold = false, tabs, session = {} } = {}) {
+function setup({ cold = false, tabs, session = {}, beforeGet } = {}) {
   const listeners = {};
   const event = name => ({ addListener(fn) { listeners[name] = fn; } });
   const inert = new Proxy({}, { get: (_, name) => String(name).startsWith('on')
@@ -48,7 +48,11 @@ function setup({ cold = false, tabs, session = {} } = {}) {
         .filter(tab => query.windowId === undefined || tab.windowId === query.windowId).map(copy),
       ...Object.fromEntries(['onCreated', 'onUpdated', 'onRemoved', 'onActivated', 'onMoved', 'onAttached', 'onDetached']
         .map(name => [name, event(name)])),
-      get: async id => { if (!live.has(id)) throw new Error('closed'); return { ...live.get(id) }; },
+      get: async id => {
+        await beforeGet?.(id, h.state, live);
+        if (!live.has(id)) throw new Error('closed');
+        return { ...live.get(id) };
+      },
       update: async (id, patch) => {
         calls.push(['activate', id]);
         if (failActivate) throw new Error('activation refused');
@@ -219,6 +223,32 @@ test('duplicate links preserve the previous tab through native neighbor activati
   assert.equal(s.live.get(1).active, true);
 });
 
+test('native Duplicate creation retains its copied URL/title and opener even with dedup enabled', async () => {
+  const s = setup();
+  s.h.state.settings.dedupEnabled = true;
+  const source = s.live.get(1);
+  await s.create(3, { url: source.url, title: source.title, openerTabId: 1 });
+  assert.ok(s.live.has(1) && s.live.has(3));
+  assert.equal(s.calls.some(([action]) => action === 'remove'), false);
+});
+
+test('native duplicate is preserved when Chrome reports the active API caller as its opener', async () => {
+  const s = setup();
+  s.h.state.settings.dedupEnabled = true;
+  const source = s.live.get(2);
+  await s.create(3, { url: source.url, title: source.title, openerTabId: 1 });
+  assert.ok(s.live.has(2) && s.live.has(3));
+});
+
+test('a normal same-URL link with an empty creation snapshot still deduplicates after loading', async () => {
+  const s = setup();
+  s.h.state.settings.dedupEnabled = true;
+  await s.create(3, { url: '', title: '', openerTabId: 1 });
+  await s.update(3, { url: s.live.get(1).url, title: s.live.get(1).title, status: 'complete' });
+  assert.ok(s.live.has(1));
+  assert.equal(s.live.has(3), false);
+});
+
 test('worker suspension keeps MRU and waking on a new activation preserves prior active tab', async () => {
   const s = setup();
   await s.create(3);
@@ -326,3 +356,35 @@ test('a rejected duplicate close keeps the new page in the sidebar and browser',
   assert.ok(s.live.has(3));
   assert.ok(s.h.state.tabs[3]);
 });
+
+test('a title/loading refresh during native lookup does not skip duplicate handling', async () => {
+  const s = setup({ beforeGet(id, state) {
+    state.tabs[id] = { ...state.tabs[id], title: 'Updated during lookup', status: 'complete' };
+  } });
+  s.h.state.settings.dedupEnabled = true;
+  const url = s.live.get(1).url;
+  s.live.get(2).url = url;
+  s.h.state.tabs[2].url = url;
+  assert.equal(await s.h.deduplicate(2, url), true);
+  assert.ok(s.live.has(1));
+  assert.equal(s.live.has(2), false);
+  assert.equal(s.h.state.tabs[2], undefined);
+});
+
+for (const change of ['workspace', 'parent', 'pin', 'setting']) {
+  test(`a ${change} change during duplicate lookup prevents closing the page`, async () => {
+    const s = setup({ beforeGet(id, state) {
+      if (id !== 2) return;
+      if (change === 'workspace') state.tabs[2] = { ...state.tabs[2], workspaceId: 'moved' };
+      if (change === 'parent') state.tabs[2] = { ...state.tabs[2], parentTabId: 1 };
+      if (change === 'pin') state.tabs[2] = { ...state.tabs[2], positionPinned: true };
+      if (change === 'setting') state.settings.dedupEnabled = false;
+    } });
+    s.h.state.settings.dedupEnabled = true;
+    const url = s.live.get(1).url;
+    s.live.get(2).url = url;
+    s.h.state.tabs[2].url = url;
+    assert.equal(await s.h.deduplicate(2, url), false);
+    assert.ok(s.live.has(1) && s.live.has(2));
+  });
+}

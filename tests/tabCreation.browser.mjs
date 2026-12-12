@@ -60,6 +60,18 @@ assert.equal(await page.evaluate(() => document.querySelector('.sp-search-input'
 console.log('PASS: toolbar creation clears search so the new tab can be seen');
 console.log(await page.screenshot({ path: '/Users/keyknock/Downloads/SpreadFun/辅助/tab-workspace-extension/outputs/tab-creation-ungrouped.png' }));
 
+const workspacePlus = '#ws-card-ws-7 button[title="在工作区中新建标签页"]';
+await page.fill('.sp-search-input', '已有标签 8');
+const previousWorkspaceTab = await page.evaluate(() => window.creationReview.latestTabId);
+await page.click(workspacePlus);
+await page.waitForFunction(previousId => {
+  const id = window.creationReview.latestTabId;
+  const row = document.getElementById(`tab-row-${id}`);
+  return id !== previousId && !document.querySelector('.sp-search-input').value &&
+    row?.closest('#ws-card-ws-7') && row.classList.contains('locate-pulse');
+}, previousWorkspaceTab);
+console.log('PASS: workspace plus clears search and locates the new tab in that workspace');
+
 console.log(await page.snapshot({ scope: 'full_page' }));
 await page.click('.sp-window-pill:has-text("窗口二")');
 await createFromToolbar();
@@ -70,4 +82,10 @@ await page.evaluate(() => { window.creationReview.fail = true; });
 await createFromToolbar();
 await page.waitForFunction(() => document.querySelector('.sp-toast')?.textContent.includes('新建标签页失败'));
 console.log('PASS: creation failure shows actionable feedback');
+
+await page.click('.sp-window-pill:has-text("当前窗口")');
+await page.waitForFunction(() => !document.querySelector('.sp-toast'));
+await page.click(workspacePlus);
+await page.waitForFunction(() => document.querySelector('.sp-toast')?.textContent.includes('新建标签页失败'));
+console.log('PASS: workspace plus shows feedback when creation fails');
 console.log(await page.snapshot());

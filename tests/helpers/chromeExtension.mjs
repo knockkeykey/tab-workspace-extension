@@ -17,10 +17,10 @@ export async function until(check, description, timeout = 10_000) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-export async function launchExtension(executable, profile, extraArgs = []) {
+export async function launchExtension(executable, profile, extraArgs = [], { headless = true } = {}) {
   const portPath = join(profile, 'DevToolsActivePort');
   await rm(portPath, { force: true });
-  const child = spawn(executable, ['--headless=new', '--no-first-run', '--no-default-browser-check',
+  const child = spawn(executable, [...(headless ? ['--headless=new'] : []), '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, ...extraArgs],
   { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -49,11 +49,15 @@ export async function launchExtension(executable, profile, extraArgs = []) {
     });
   }
 
-  async function close({ graceful = true } = {}) {
+  async function close({ graceful = true, shutdownTimeout = 3000, terminateGracefully = false } = {}) {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       if (graceful) {
         const requested = cdp('Browser.close').catch(() => {});
-        await Promise.race([Promise.all([requested, exited]), delay(3000, null, { ref: false })]);
+        await Promise.race([Promise.all([requested, exited]), delay(shutdownTimeout, null, { ref: false })]);
+      }
+      if (terminateGracefully && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        await Promise.race([exited, delay(shutdownTimeout, null, { ref: false })]);
       }
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
@@ -119,7 +123,7 @@ export async function launchExtension(executable, profile, extraArgs = []) {
     });
     const origin = worker.url.slice(0, worker.url.lastIndexOf('/'));
     return {
-      cdp, close, attach, targets, worker,
+      cdp, close, attach, targets, worker, pid: child.pid,
       async page(path) {
         const url = `${origin}/${path}`;
         const existing = (await targets()).find(target => target.type === 'page' && target.url === url);

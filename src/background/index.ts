@@ -1529,6 +1529,16 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
 
   if (!existing) return false;
 
+  // URL/title/loading events can replace a node while the live tabs are read.
+  // Recheck identity and placement, rather than object identity, so an ordinary
+  // metadata refresh does not randomly skip duplicate handling.
+  const incomingPlacement = { ...newNode };
+  const targetPlacement = { ...existing };
+  const unchanged = (before: TabNode, latest?: TabNode) => latest &&
+    latest.windowId === before.windowId && latest.workspaceId === before.workspaceId &&
+    latest.parentTabId === before.parentTabId && latest.order === before.order &&
+    getCanonicalUrlKey(latest.url, state.settings.dedupNormalizeUrl) === key;
+
   const [incoming, target] = await Promise.all([
     chrome.tabs.get(newTabId).catch(() => null),
     chrome.tabs.get(existing.tabId).catch(() => null),
@@ -1537,7 +1547,9 @@ async function tryDeduplicateTab(newTabId: number, url: string): Promise<boolean
     (incoming.groupId ?? TAB_GROUP_NONE) !== (target.groupId ?? TAB_GROUP_NONE) ||
     getCanonicalUrlKey(incoming.url || incoming.pendingUrl || '', state.settings.dedupNormalizeUrl) !== key ||
     getCanonicalUrlKey(target.url || target.pendingUrl || '', state.settings.dedupNormalizeUrl) !== key ||
-    state.tabs[newTabId] !== newNode || state.tabs[existing.tabId] !== existing ||
+    !state.settings.dedupEnabled || skipDedupTabs.has(newTabId) || historyRestoredTabs.has(newTabId) ||
+    positionLockedTabIds(state.tabs).has(newTabId) ||
+    !unchanged(incomingPlacement, state.tabs[newTabId]) || !unchanged(targetPlacement, state.tabs[existing.tabId]) ||
     dedupClosingTabs.has(newTabId) || dedupClosingTabs.has(existing.tabId)) return false;
 
   // Chrome may activate a neighbor between remove() and update(). This is an
@@ -1758,7 +1770,11 @@ async function syncWithBrowser(restoreLayout = false): Promise<void> {
   const nextTabs: Record<number, TabNode> = {};
   for (const ct of chromeTabs) {
     if (ct.id === undefined) continue;
-    const prev = restoredTabs.get(ct.id) ?? restoredUngrouped.get(ct.id) ?? (restoreLayout ? undefined : state.tabs[ct.id]);
+    // A recovery sync can overlap a native move or ungroup in this session.
+    // Unmatched live IDs still own their metadata even if their old placement
+    // no longer qualifies as a recovery slot. IDs may only be reused on restart.
+    const prev = restoredTabs.get(ct.id) ?? restoredUngrouped.get(ct.id) ??
+      (!restoreLayout || sameBrowserSession ? state.tabs[ct.id] : undefined);
     const wsFromGroup =
       ct.groupId !== undefined && ct.groupId !== TAB_GROUP_NONE
         ? findWorkspaceByChromeGroup(ct.groupId)?.id ?? null
@@ -2482,7 +2498,20 @@ chrome.webNavigation?.onCreatedNavigationTarget?.addListener(async (details) => 
 
 async function onTabCreated(tab: chrome.tabs.Tab): Promise<void> {
   if (historyReplaying) return;
+  // A native Duplicate command already carries the copied URL/title in the
+  // creation snapshot. Its opener may instead be the active API caller.
+  // Ordinary link targets start with an empty URL/title. Preserve this signal
+  // before tabs.get() makes a newly loaded link look like a copy.
+  const preserveNativeCopy = () => {
+    if (tab.id !== undefined && tab.title && isTrackableUrl(tab.url || '') &&
+      Object.values(state.tabs).some(source => source.tabId !== tab.id &&
+        source.windowId === tab.windowId && source.url === tab.url && source.title === tab.title)) {
+      markTabSkipDedup(tab.id);
+    }
+  };
+  preserveNativeCopy();
   await ensureInitialized();
+  preserveNativeCopy();
   if (historyReplaying) return;
   if (tab.id === undefined) return;
   if (tabCreationDepth && !state.tabs[tab.id]) {
@@ -2871,14 +2900,31 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
     ws.name = group.title;
     ws.updatedAt = Date.now();
   }
+  // Keep the sidebar in sync with edits made in Chrome's native group menu.
+  // Several workspace colors share a Chrome color; preserve the finer choice
+  // when Chrome reports the same color during a rename or collapse event.
+  if (getColorSpec(ws.color).chromeColor !== group.color) {
+    ws.color = chromeColorToWorkspaceColor(group.color);
+    ws.updatedAt = Date.now();
+  }
   persistAndBroadcast();
 });
 
 chrome.tabGroups.onRemoved.addListener(async (group) => {
   await ensureInitialized();
   if (historyReplaying) return;
+  // Moving an entire native group emits removed/created for the same group ID.
+  // The removal belongs to its old window; keep its workspace and tree when
+  // Chrome already exposes that group in the destination window.
+  const live = await chrome.tabGroups.get(group.id).catch(() => null);
+  if (historyReplaying) return;
   const ws = findWorkspaceByChromeGroup(group.id);
   if (!ws) return;
+  if (live) {
+    ws.windowId = live.windowId;
+    persistAndBroadcast();
+    return;
+  }
   // Keep workspace alive even when its Chrome group disappears
   ws.chromeGroupId = null;
   persistAndBroadcast();

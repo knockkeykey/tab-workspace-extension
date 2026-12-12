@@ -75,6 +75,7 @@ interface WorkspaceCardProps {
     target: PanelItemRef,
     position: 'before' | 'after'
   ) => void;
+  onCreateTab: () => void;
   hasDeepSeekKey?: boolean;
   onOpenAiSettings?: () => void;
   onShowToast: (text: string) => void;
@@ -115,6 +116,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   onDragOverPanelItem,
   onDragLeavePanelItem,
   onDropPanelItem,
+  onCreateTab,
   hasDeepSeekKey = false,
   onOpenAiSettings,
   onShowToast,
@@ -164,13 +166,6 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
     hideDividers ? [] : workspace.rootOrder
   );
   const pendingTodos = workspace.todos.filter((t) => !t.completed).length;
-
-  const handleCreateTab = async () => {
-    await sendMessage({
-      type: 'CREATE_WORKSPACE_TAB',
-      workspaceId: workspace.id,
-    });
-  };
 
   const handleOrganizeMode = async (mode: WorkspaceOrganizeMode) => {
     setOrganizeMenuOpen(false);
@@ -487,7 +482,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
           <button
             className="icon-btn icon-btn-sm"
             title="在工作区中新建标签页"
-            onClick={handleCreateTab}
+            onClick={onCreateTab}
           >
             <Plus size={14} />
           </button>

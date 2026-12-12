@@ -1036,6 +1036,74 @@ test('a group update arriving before group creation keeps the tab visible and ap
   assert.equal(env.h.state.tabs[2].workspaceId, 'ws');
 });
 
+for (const childFirst of [false, true]) {
+  test(`native group window transfer keeps its workspace tree and dividers (child first=${childFirst})`, async () => {
+    const saved = fixture();
+    const originalGroup = { ...group, id: 7, windowId: 1 };
+    const env = setup({ saved, session: { tabspace_layout_session: true },
+      windows: [{ id: 1, type: 'normal' }, { id: 20, type: 'normal' }], groups: [originalGroup],
+      tabs: [live(1, saved.tabs[1].url, 0, 7, 1), live(2, saved.tabs[2].url, 2, 7, 1),
+        live(3, saved.tabs[3].url, 1, 7, 1)] });
+    await env.h.initialize();
+    const before = copy(env.h.state.workspaces[0]);
+    // Chrome reports removal from the old window even though the same ID and
+    // live members already exist in the destination. Stale tab snapshots have
+    // groupId=-1 and index=-1 during this transfer.
+    env.browser.groups[0].windowId = 20;
+    for (const tab of env.browser.tabs) tab.windowId = 20;
+    await env.listeners.groupRemoved({ ...copy(originalGroup), windowId: 1 });
+    for (const tab of env.browser.tabs) {
+      await env.listeners.tabUpdated(tab.id, { groupId: -1 }, { ...tab, groupId: -1, index: -1, windowId: 1 });
+    }
+    for (const id of childFirst ? [3, 2, 1] : [1, 2, 3]) {
+      await env.listeners.tabAttached(id, { newWindowId: 20 });
+    }
+    await env.listeners.groupCreated(copy(env.browser.groups[0]));
+    await env.flush();
+    assert.equal(env.h.state.workspaces.length, 1);
+    const ws = env.h.state.workspaces[0];
+    assert.equal(ws.id, before.id);
+    assert.equal(ws.windowId, 20);
+    assert.equal(ws.chromeGroupId, 7);
+    assert.deepEqual(copy(ws.dividers), before.dividers);
+    assert.deepEqual(copy(ws.rootOrder), before.rootOrder);
+    assert.equal(env.h.state.tabs[3].parentTabId, 1);
+    assert.equal(env.h.state.tabs[3].manualTag.label, 'tag3');
+    assert.equal(env.storage.tabspace_state_v1.tabs[3].parentTabId, 1);
+  });
+}
+
+test('actual native group deletion still clears the old binding', async () => {
+  const saved = fixture();
+  const native = { ...group, id: 7, windowId: 1 };
+  const env = setup({ saved, session: { tabspace_layout_session: true },
+    windows: [{ id: 1, type: 'normal' }], groups: [native],
+    tabs: [live(1, saved.tabs[1].url, 0, 7, 1)] });
+  await env.h.initialize();
+  env.browser.groups = [];
+  await env.listeners.groupRemoved(copy(native));
+  assert.equal(env.h.state.workspaces[0].chromeGroupId, null);
+});
+
+test('same-session recovery sync preserves metadata of a concurrently ungrouped moved tab', async () => {
+  const saved = fixture();
+  const env = setup({ saved, session: { tabspace_layout_session: true },
+    windows: [{ id: 1, type: 'normal' }, { id: 20, type: 'normal' }],
+    groups: [{ ...group, id: 7, windowId: 1 }],
+    tabs: [live(1, saved.tabs[1].url, 0, 7, 1), live(3, saved.tabs[3].url, 1, 7, 1)] });
+  await env.h.initialize();
+  env.browser.tabs[0].groupId = -1;
+  env.browser.tabs[0].windowId = 20;
+  await env.h.sync(true);
+  assert.equal(env.h.state.tabs[1].windowId, 20);
+  assert.equal(env.h.state.tabs[1].workspaceId, null);
+  assert.equal(env.h.state.tabs[1].manualTag.label, 'tag1');
+  assert.equal(env.h.state.tabs[1].collapsed, true);
+  assert.equal(env.h.state.tabs[3].parentTabId, null, 'child in old group is promoted');
+  await env.flush();
+  assert.equal(env.storage.tabspace_state_v1.tabs[1].manualTag.label, 'tag1');
+});
+
 test('a partial browser rejection keeps surviving cleanup tabs in their workspace and on disk', async () => {
   const saved = fixture();
   for (const tab of Object.values(saved.tabs)) {
@@ -1085,6 +1153,34 @@ test('the group title changed while reading members is available immediately in 
 
   assert.equal(env.h.state.workspaces.length, 1);
   assert.equal(env.h.state.workspaces[0].name, created.title);
+});
+
+test('native group rename and color changes reach the workspace and durable storage', async () => {
+  const env = setup({ saved: fixture(), groups: [{ ...group }],
+    tabs: [live(11, 'https://a.test/', 0)] });
+  await env.h.initialize();
+  const native = env.browser.groups[0];
+  native.title = 'Native renamed';
+  native.color = 'green';
+  await env.listeners.groupUpdated(copy(native));
+  await env.flush();
+  const ws = env.h.state.workspaces.find(ws => ws.chromeGroupId === native.id);
+  assert.equal(ws.name, 'Native renamed');
+  assert.equal(ws.color, 'green');
+  assert.equal(env.storage.tabspace_state_v1.workspaces.find(item => item.id === ws.id).color, 'green');
+});
+
+test('native rename and collapse do not overwrite a finer workspace color with the same Chrome color', async () => {
+  const saved = fixture();
+  saved.workspaces[0].color = 'indigo';
+  const env = setup({ saved, groups: [{ ...group, color: 'purple' }],
+    tabs: [live(11, 'https://a.test/', 0)] });
+  await env.h.initialize();
+  const ws = env.h.state.workspaces.find(ws => ws.chromeGroupId === group.id);
+  ws.color = 'indigo';
+  await env.listeners.groupUpdated({ ...group, title: 'Renamed', color: 'purple', collapsed: true });
+  assert.equal(ws.name, 'Renamed');
+  assert.equal(ws.color, 'indigo');
 });
 
 test('recovery retries grouping pages already opened alongside an existing native group', async () => {

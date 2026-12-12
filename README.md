@@ -214,14 +214,22 @@ TabSpace 是一款 Chrome 侧边栏扩展。你可以按项目整理标签页，
 
 先运行 `npm run build` 生成扩展及表情资源，再运行 `npm test`，验证后台逻辑、Chrome 事件顺序、保存失败与重试、旧版及损坏的备份、部分恢复与后台重启。
 
-运行 `npm run build` 后，可在临时浏览器配置中运行两套真实浏览器回归：
+运行 `npm run build` 后，可在临时浏览器配置中运行真实浏览器回归：
 
 | 命令 | 验证内容 |
 | --- | --- |
+| `npm run test:browser:daily -- "<Chrome for Testing 可执行文件>"` | 19 组日常操作：真实页面打开／导航、侧栏点击／菜单、原生分组和跨窗口同步、快速操作、去重、后台重启与撤回重做 |
+| `npm run test:browser:native -- "<Chrome for Testing 可执行文件>"` | macOS + Orca：真实原生窗口的 10 组快捷键、地址栏、标签栏加号／选页和前进后退按钮 |
 | `npm run test:browser:tabs -- "<Chrome for Testing 可执行文件>"` | 标签创建、树和子树操作、跨窗口移动、归档和撤回，逐项核对 Chrome 标签及本地存储 |
 | `npm run test:browser:persistence -- "<Chrome for Testing 可执行文件>"` | 侧栏拖放和取消、完整浏览器重启、多窗口同网址匹配、三页保存失败提示、备份跨配置导入、原图与快照选择性恢复 |
 
 在持久化回归命令后加 `--extension-recovery`，可单独验证浏览器未恢复原会话时，扩展自动重建工作区和手动恢复未分组标签。
+
+新增的日常与原生脚本也支持通过 `CHROME_BIN` 指定可执行文件。ego 已加载 TabSpace 时，先读 `ego-browser skill`，再运行 `npm run test:browser:ego`，在专用任务空间验证 8 组真实扩展日常操作。
+
+`npm run test:browser:ego-restart` 会用独立 ego 进程和临时配置验证完整退出／重开以及扩展恢复路径；不会重启日常 ego。原生会话是否恢复会单独记录，不能用扩展重新打开页面代替该结论。
+
+完整步骤、预期结果、自动化与人工验收边界见 [浏览器标签页核心回归清单](docs/tab-operation-tests.md)。新增报告默认写入 `outputs/daily-tabs/`；实际顶栏拖动、右键菜单和停靠侧栏仍须单独验收，不能把 Chrome API 或 fixture 结果当作这些入口的通过证据。
 
 ## 从源码安装
 
